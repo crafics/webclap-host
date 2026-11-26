@@ -108,6 +108,50 @@ function trampolineBytes(): Uint8Array<ArrayBuffer> {
   ]); // prettier-ignore
 }
 
+/** A WCLAP instantiated as the WebCLAP README ("Technical description") asks: its memory, its one function table
+ *  (found by its type, not its name), an allocator (`malloc`, or WASI's `cabi_realloc`; `free` when it has one),
+ *  `clap_entry` (wasm32), `_initialize` run when it exports one (a reactor's constructors). */
+interface Wclap {
+  memory: WebAssembly.Memory;
+  table: WebAssembly.Table;
+  malloc(n: number): number;
+  free(p: number): void;
+  entry: number;
+}
+function wclapOf(module: WebAssembly.Module): Wclap {
+  const x = new WebAssembly.Instance(module, {}).exports as Record<string, unknown>;
+  const tables = Object.values(x).filter((v): v is WebAssembly.Table => v instanceof WebAssembly.Table);
+  if (tables.length !== 1) throw new Error(`a WCLAP exports exactly one function table (WebCLAP README); this one exports ${tables.length}`);
+  if (!(x.memory instanceof WebAssembly.Memory)) throw new Error('the module exports no memory');
+  if (!(x.clap_entry instanceof WebAssembly.Global)) throw new Error('the module exports no clap_entry');
+  const entry: unknown = x.clap_entry.value;
+  if (typeof entry !== 'number') throw new Error('a wasm64 WCLAP: this host plays wasm32 ones (the WebCLAP README: "you should probably build your WCLAPs as wasm32")');
+  const fn = (name: string) => (typeof x[name] === 'function' ? (x[name] as (...a: number[]) => number) : null);
+  const malloc = fn('malloc');
+  const realloc = fn('cabi_realloc');
+  if (!malloc && !realloc) throw new Error('the module exports no malloc or cabi_realloc (WebCLAP README)');
+  // cabi_realloc(prev, prevSize, alignment, newSize): allocates when prevSize is 0, frees when newSize is 0 (README)
+  const sizes = new Map<number, number>();
+  const alloc = malloc
+    ? (n: number) => malloc(n)
+    : (n: number) => {
+        const p = realloc!(0, 0, 8, n);
+        sizes.set(p, n);
+        return p;
+      };
+  const free = fn('free');
+  const release = free
+    ? (p: number) => void free(p)
+    : realloc && !malloc
+      ? (p: number) => {
+          realloc(p, sizes.get(p) ?? 0, 8, 0);
+          sizes.delete(p);
+        }
+      : () => {}; // malloc without free (allowed): what the host took stays taken
+  fn('_initialize')?.();
+  return { memory: x.memory, table: tables[0], malloc: alloc, free: release, entry };
+}
+
 /** UTF-8 by hand: an AudioWorklet's scope has no TextEncoder / TextDecoder, and a host may play there. */
 function utf8Encode(s: string): Uint8Array {
   const out: number[] = [];
@@ -155,6 +199,8 @@ export class ClapHost {
   /** clap_process.steady_time: the frames processed since activate. */
   private steady = 0n;
   readonly descriptor: { id: string; name: string; vendor: string; version: string; features: string[] };
+  /** The ids of every plugin the module's factory offers (clap_plugin_factory), in its order. */
+  readonly plugins: string[] = [];
   readonly params: ClapParam[] = [];
   readonly audioIn: number;
   readonly audioOut: number;
@@ -169,7 +215,7 @@ export class ClapHost {
   rescansAsked = 0;
   /** What the plugin said through clap.log, in order: its severity (CLAP_LOG_*) and its text. */
   readonly logs: { severity: number; message: string }[] = [];
-  private x: any;
+  private x: Wclap;
   /** What this host took of the module's memory for its plugin — given back when the plugin is destroyed. */
   private owned = new Set<number>();
   private host = 0;
@@ -213,9 +259,9 @@ export class ClapHost {
   private scratch = 0;
   private frames = 0;
 
-  private constructor(x: any, again = false) {
+  private constructor(x: Wclap, again = false, pluginId?: string) {
     this.x = x;
-    const table: WebAssembly.Table = x.__indirect_function_table;
+    const table = x.table;
     const t: any = new WebAssembly.Instance(new WebAssembly.Module(trampolineBytes()), {
       h: {
         size: () => this.events.length,
@@ -303,12 +349,18 @@ export class ClapHost {
     this.hostLog = this.take(4);
     this.view().setUint32(this.hostLog, this.base + 9, true);
 
-    const entry = x.clap_entry.value;
+    const entry = x.entry;
     // (the entry is initialised once per module instance — a second plugin of it skips it, as a host does)
     if (!again && !this.fn(this.u32(entry + 12))(this.text(ClapHost.BUNDLE))) throw new Error('clap_entry.init failed');
     const factory = this.fn(this.u32(entry + 20))(this.text('clap.plugin-factory'));
     if (!factory) throw new Error('no plugin factory');
-    const desc = this.fn(this.u32(factory + 4))(factory, 0);
+    const count = this.fn(this.u32(factory))(factory);
+    const descriptors: number[] = [];
+    for (let i = 0; i < count; i++) descriptors.push(this.fn(this.u32(factory + 4))(factory, i));
+    this.plugins = descriptors.map((d) => this.cstr(this.u32(d + DESC.id)));
+    if (!descriptors.length) throw new Error('the plugin factory offers no plugin');
+    const desc = pluginId === undefined ? descriptors[0] : descriptors[this.plugins.indexOf(pluginId)];
+    if (!desc) throw new Error(`no plugin ${pluginId} in this module (it has ${this.plugins.join(', ')})`);
     [this.entryAt, this.factoryAt, this.descAt] = [entry, factory, desc];
     const features: string[] = [];
     for (let f = this.u32(desc + DESC.features); f && this.u32(f); f += 4) features.push(this.cstr(this.u32(f)));
@@ -369,17 +421,18 @@ export class ClapHost {
   }
 
   /** The plugin in `bytes`, started (not yet activated). */
-  static async load(bytes: Uint8Array<ArrayBuffer>): Promise<ClapHost> {
-    return ClapHost.of(await WebAssembly.compile(bytes));
+  static async load(bytes: Uint8Array<ArrayBuffer>, pluginId?: string): Promise<ClapHost> {
+    return ClapHost.of(await WebAssembly.compile(bytes), pluginId);
   }
   /** The plugin of a compiled module, started (not yet activated). */
-  static of(module: WebAssembly.Module): ClapHost {
-    return new ClapHost(new WebAssembly.Instance(module, {}).exports);
+  /** The plugin `pluginId` (by default the factory's first) of a compiled module, started (not yet activated). */
+  static of(module: WebAssembly.Module, pluginId?: string): ClapHost {
+    return new ClapHost(wclapOf(module), false, pluginId);
   }
   /** A second plugin from the same module instance (its factory asked again) — as a DAW makes two tracks of one
    *  plugin through the wclap-bridge, which keeps one instance per .wclap. */
-  another(): ClapHost {
-    return new ClapHost(this.x, true);
+  another(pluginId?: string): ClapHost {
+    return new ClapHost(this.x, true, pluginId);
   }
 
   /** Ready to play at `sampleRate`, blocks of up to `frames`, at `bpm` (the transport not playing). */
@@ -768,7 +821,7 @@ export class ClapHost {
     return this.view().getUint32(p, true);
   }
   private fn(i: number): any {
-    return (this.x.__indirect_function_table as WebAssembly.Table).get(i);
+    return this.x.table.get(i);
   }
   private cstr(p: number): string {
     const b = new Uint8Array(this.x.memory.buffer);

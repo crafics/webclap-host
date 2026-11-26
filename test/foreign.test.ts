@@ -21,12 +21,11 @@ const PLUGINS = [
 
 /**
  * KNOWN RED, measured 26.11. with the host as it was (P1): the step where each plugin fails and why. Pinned, so each
- * fix shows here (the entry becomes 'plays') and nothing else breaks unseen. P3 empties this list.
+ * fix shows here (the entry becomes 'plays') and nothing else breaks unseen. P3 empties this list. (Gone: clack's
+ * "free is not a function" - free is optional since P3 step 2.)
  */
 const KNOWN: Record<string, string> = {
   'Simple Sine (openDAW Commons, CC0; Emscripten)': 'state: this.fn(...) is not a function',
-  'clack gain (MIT/Apache; Rust)': 'load: this.x.free is not a function',
-  'clack polysynth (MIT/Apache; Rust)': 'load: this.x.free is not a function',
   'Signalsmith basics (MIT; wasi-sdk)': 'load: WebAssembly.Instance(): Import #0 "env": module is not an object or function',
   'signalsmith-clap-cpp (BSL-1.0; wasi-sdk)': 'load: WebAssembly.Instance(): Import #0 "env": module is not an object or function',
 };
