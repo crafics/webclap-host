@@ -1,7 +1,7 @@
 // T1: the watcher itself (test/lifecycle.ts) - it reports what clap-helpers reports. Checked on a stand-in with the
 // host's method names, which calls nothing: so each misstep is the caller's, as written here.
 import { describe, expect, it } from 'vitest';
-import { watchLifecycle } from './lifecycle.js';
+import { watchLifecycle } from '../src/lifecycle.js';
 
 class StandIn {
   pluginActivate(_rate?: number, _frames?: number) {}

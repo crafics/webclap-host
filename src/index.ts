@@ -5,3 +5,4 @@
 export { ClapHost, type ClapEvent, type ClapOut, type ClapParam, type ClapTransport } from './host.js';
 export { conformance, type ConformanceResult, type ConformanceStatus } from './conformance.js';
 export { untar, gunzip, bundleOf, type BundleFiles } from './bundle.js';
+export { watchLifecycle } from './lifecycle.js';

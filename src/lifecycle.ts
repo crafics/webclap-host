@@ -1,12 +1,17 @@
-// T1 (docs/AUDIO-WEBCLAP-REFACTOR-FAKTEN-ZIEL.md): the plugin lifecycle as a host must keep it — the rules and texts of
+/*
+ * Copyright (c) 2026 Mani Weber
+ * SPDX-License-Identifier: MIT
+ */
+
+// The plugin lifecycle as a host must keep it, watched — the rules and texts of
 // free-audio/clap-helpers (MIT), include/clap/helpers/plugin.hxx @a380c978f429, CheckingLevel::Minimal: what a plugin
 // built on the helpers reports as `hostMisbehaving`. Not rules of our own: each check below names its line there.
 // (The helpers' thread checks — main vs audio thread — have nothing to see here: this host is one thread.)
 //
-// It watches every ClapHost while it is on (each instance, whoever made it: a test, measureTail, conformance), at the
-// host's own calls into the plugin (its private plugin* methods and callProcess), and collects what the helpers would report. When the host is its own package
-// (webclap-host, P2) this becomes its strict mode.
-import { ClapHost } from '../src/host.js';
+// It watches every ClapHost while it is on (each instance, whoever made it), at the host's own calls into the plugin
+// (its private plugin* methods and callProcess), and collects what the helpers would report: a test's tool, for this
+// package's tests and a caller's (the host keeps the order itself; this shows it does).
+import { ClapHost } from './host.js';
 
 interface State {
   active: boolean;
