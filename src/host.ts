@@ -205,6 +205,10 @@ export class ClapHost {
   readonly audioIn: number;
   readonly audioOut: number;
   readonly notes: boolean;
+  /** The plugin has a state (clap.state). */
+  get hasState(): boolean {
+    return !!this.stateExt;
+  }
   /** The plugin offers a page (clap.gui with the webview API, clap.webview/3). */
   readonly page: boolean;
   /** What the plugin sent its page (clap.webview/3 send), in order. */
@@ -690,13 +694,16 @@ export class ClapHost {
   }
 
   value(id: number): number {
+    this.need(this.paramsExt, 'clap.params');
     this.fn(this.u32(this.paramsExt + 8))(this.plugin, id, this.scratch);
     return this.view().getFloat64(this.scratch, true);
   }
   valueToText(id: number, value: number): string | null {
+    this.need(this.paramsExt, 'clap.params');
     return this.fn(this.u32(this.paramsExt + 12))(this.plugin, id, value, this.scratch, 256) ? this.cstr(this.scratch) : null;
   }
   textToValue(id: number, text: string): number | null {
+    this.need(this.paramsExt, 'clap.params');
     const at = this.text(text);
     const ok = this.fn(this.u32(this.paramsExt + 16))(this.plugin, id, at, this.scratch);
     this.give(at);
@@ -704,6 +711,7 @@ export class ClapHost {
   }
   /** Param values set outside processing (params.flush) — what the plugin tells back lands in `told()`. */
   flush(events: ClapEvent[] = []): void {
+    this.need(this.paramsExt, 'clap.params');
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
     this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
     this.events = [];
@@ -781,7 +789,7 @@ export class ClapHost {
   }
   /** The page: its uri (clap.webview/3 get_uri) and its size (clap.gui get_size). */
   pageUri(): string {
-    const ext = this.extension('clap.webview/3');
+    const ext = this.need(this.extension('clap.webview/3'), 'clap.webview/3');
     // (its length with the NUL — clap.webview/3)
     const n = this.fn(this.u32(ext))(this.plugin, 0, 0);
     const at = this.take(n);
@@ -789,24 +797,28 @@ export class ClapHost {
     return this.cstr(at);
   }
   pageSize(): { width: number; height: number } {
-    const ext = this.extension('clap.gui');
+    const ext = this.need(this.extension('clap.gui'), 'clap.gui');
     const at = this.take(8);
     if (!this.fn(this.u32(ext + 20))(this.plugin, at, at + 4)) throw new Error('no size');
     return { width: this.u32(at), height: this.u32(at + 4) };
   }
   /** A message from the page (clap.webview/3 receive): whether the plugin took it. */
   fromPage(bytes: Uint8Array): boolean {
-    const ext = this.extension('clap.webview/3');
+    const ext = this.need(this.extension('clap.webview/3'), 'clap.webview/3');
     const at = this.take(Math.max(bytes.length, 1));
     new Uint8Array(this.x.memory.buffer).set(bytes, at);
     return !!this.fn(this.u32(ext + 8))(this.plugin, at, bytes.length);
   }
+  /** The plugin's state (clap.state save); null: it has no state, or would not give it. */
   saveState(): Uint8Array | null {
+    if (!this.stateExt) return null;
     const s = this.stateStream(2);
     this.stream = [];
     return this.fn(this.u32(this.stateExt))(this.plugin, s) ? new Uint8Array(this.stream) : null;
   }
+  /** A state loaded into the plugin (clap.state load): whether it took it — a plugin without a state takes none. */
   loadState(bytes: Uint8Array): boolean {
+    if (!this.stateExt) return false;
     const s = this.stateStream(3);
     this.stream = [...bytes];
     this.readAt = 0;
@@ -841,6 +853,12 @@ export class ClapHost {
     const name = this.text(id);
     const ext = this.fn(this.u32(this.plugin + PLUGIN.extension))(this.plugin, name);
     this.give(name);
+    return ext;
+  }
+  /** An extension of the plugin, or an error naming it: a host uses an extension only when the plugin has it
+   *  (host.h, plugin.h: get_extension returns NULL for what it does not support). */
+  private need(ext: number, id: string): number {
+    if (!ext) throw new Error(`the plugin has no ${id}`);
     return ext;
   }
   private take(n: number): number {
