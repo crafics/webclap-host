@@ -1,0 +1,23 @@
+# Built and tested on every push. The WCLAPs of other toolchains (test/foreign.test.ts, T5) live outside the
+# repository until they move in with their licences: without them those tests are skipped here.
+name: build, test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npm test
