@@ -19,6 +19,18 @@ import { CLAP_EVENT, writeMidi, writeNote, writeParam, writeTransport } from './
 /** How many of what the plugin told (values, gestures) are kept until told() takes them. */
 const TOLD_KEPT = 1024;
 
+/** The host extensions offered beyond params, log and webview (ext/*.h at CLAP 1.2.10), each struct's functions in its
+ *  header's order, by their trampolines. */
+const HOST_EXTENSIONS: Record<string, string[]> = {
+  'clap.state': ['dirty'],
+  'clap.latency': ['latencyChanged'],
+  'clap.tail': ['tailChanged'],
+  'clap.audio-ports': ['portsFlag', 'portsRescan'],
+  'clap.note-ports': ['dialects', 'notesRescan'],
+  'clap.thread-check': ['isMain', 'isAudio'],
+  'clap.gui': ['hints', 'resize', 'show', 'hide', 'closed'],
+};
+
 export type ClapEvent =
   /** A note (CLAP_EVENT_NOTE_ON / OFF / CHOKE); key and channel -1: every one (events.h). */
   | { time: number; type: 'on' | 'off' | 'choke'; key: number; velocity?: number; channel?: number }
@@ -68,7 +80,7 @@ export interface ClapParam {
 }
 
 /** The host's functions the plugin calls, by their place in the table after `base`. */
-const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log', 'restart', 'request', 'callback', 'clear'];
+const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log', 'restart', 'request', 'callback', 'clear', 'dirty', 'latencyChanged', 'tailChanged', 'portsFlag', 'portsRescan', 'dialects', 'notesRescan', 'isMain', 'isAudio', 'hints', 'resize', 'show', 'hide', 'closed'];
 
 // the C structs on wasm32, their offsets
 const PLUGIN = { desc: 0, init: 8, destroy: 12, activate: 16, deactivate: 20, start: 24, stop: 28, reset: 32, process: 36, extension: 40, mainThread: 44 };
@@ -85,15 +97,16 @@ const TRANSPORT_SIZE = 104;
 /** The wrappers: size(list), get(list, i), write(stream, ptr, n), read(stream, ptr, n), push(list, event), the host's
  *  get_extension(host, id), its clap.webview send(host, ptr, n), its clap.params request_flush(host) and rescan(host,
  *  flags), its clap.log log(host, severity, msg), the host's request_restart, request_process and request_callback(host),
- *  its clap.params clear(host, id, flags) — each calls its import. */
+ *  its clap.params clear(host, id, flags), and the functions of the host extensions it offers (HOST_EXTENSIONS) —
+ *  each calls its import. */
 function trampolineBytes(): Uint8Array<ArrayBuffer> {
   const str = (s: string) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
   // a section's size as LEB128 (the import section passes 127 bytes)
   const uleb = (n: number): number[] => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...uleb(n >>> 7)]);
   const section = (id: number, body: number[]) => [id, ...uleb(body.length), ...body];
   const names = TRAMPOLINES;
-  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6, 4, 4, 4, 6];
-  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3, 1, 1, 1, 3];
+  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6, 4, 4, 4, 6, 4, 4, 4, 1, 5, 0, 5, 0, 0, 4, 3, 0, 0, 5];
+  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3, 1, 1, 1, 3, 1, 1, 1, 2, 2, 1, 2, 1, 1, 1, 3, 1, 1, 2];
   const bodies = names.map((_, i) => {
     const b = [0, ...Array.from({ length: params[i] }, (_, k) => [0x20, k]).flat(), 0x10, i, 0x0b];
     return [b.length, ...b];
@@ -186,6 +199,13 @@ export class ClapHost {
   static VENDOR = 'webclap-host';
   static URL = 'https://github.com/crafics/webclap-host';
   static VERSION = '0.1.0';
+  /** What the plugin told through the host extensions (ext/*.h): state dirty (state.h mark_dirty), latency and tail
+   *  changed, its ports and note ports to be read again, its window's resize hints, the size it asked for (refused:
+   *  this host has no window), its window closed. */
+  get toldHost(): Readonly<typeof this.told_> {
+    return this.told_;
+  }
+  private told_ = { stateDirty: 0, latencyChanged: 0, tailChanged: 0, portsRescan: 0, notesRescan: 0, resizeHints: 0, resizeAsked: null as { width: number; height: number } | null, guiClosed: 0 };
   /** How often the plugin asked to be restarted (clap_host.request_restart): deactivated and activated again — the
    *  caller's to do, between blocks. */
   restartAsked = 0;
@@ -226,6 +246,9 @@ export class ClapHost {
   private hostWebview = 0;
   private hostParams = 0;
   private hostLog = 0;
+  private hostExts = new Map<string, number>();
+  /** Inside one of the plugin's [audio-thread] functions (thread-check). */
+  private inAudio = false;
   private outEvents: ClapOut[] = [];
   /** What the plugin told, kept for told() — the latest TOLD_KEPT: a host that never asks (an engine playing its
    *  plugins) let it grow on the audio thread for as long as it played. */
@@ -293,7 +316,7 @@ export class ClapHost {
         },
         ext: (_h: number, id: number) => {
           const name = this.cstr(id);
-          return name === 'clap.webview/3' ? this.hostWebview : name === 'clap.params' ? this.hostParams : name === 'clap.log' ? this.hostLog : 0;
+          return name === 'clap.webview/3' ? this.hostWebview : name === 'clap.params' ? this.hostParams : name === 'clap.log' ? this.hostLog : (this.hostExts.get(name) ?? 0);
         },
         log: (_h: number, severity: number, msg: number) => {
           this.logs.push({ severity, message: this.cstr(msg) });
@@ -321,6 +344,29 @@ export class ClapHost {
         },
         // clap_host_params.clear: a param's automation and modulation are the caller's (none kept here)
         clear: () => {},
+        // the host extensions (ext/*.h): what the plugin tells is counted for the caller; what it asks of a window,
+        // this host has none of, is refused (false)
+        dirty: () => void this.told_.stateDirty++,
+        latencyChanged: () => void this.told_.latencyChanged++,
+        tailChanged: () => void this.told_.tailChanged++,
+        // (no rescan flag supported: this host reads a plugin's ports once, at its start)
+        portsFlag: () => 0,
+        portsRescan: () => void this.told_.portsRescan++,
+        // the dialects this host sends: CLAP notes and MIDI (CLAP_NOTE_DIALECT_CLAP | _MIDI)
+        dialects: () => 3,
+        notesRescan: () => void this.told_.notesRescan++,
+        // one OS thread (thread-check.h: "The host may mark any OS thread, including the main-thread as the
+        // audio-thread"): the audio-thread while the plugin's [audio-thread] functions run, the main-thread otherwise
+        isMain: () => (this.inAudio ? 0 : 1),
+        isAudio: () => (this.inAudio ? 1 : 0),
+        hints: () => void this.told_.resizeHints++,
+        resize: (_h: number, w: number, hh: number) => {
+          this.told_.resizeAsked = { width: w, height: hh };
+          return 0;
+        },
+        show: () => 0,
+        hide: () => 0,
+        closed: () => void this.told_.guiClosed++,
       },
     }).exports;
     this.base = table.length;
@@ -352,6 +398,12 @@ export class ClapHost {
     // clap_host_log: log
     this.hostLog = this.take(4);
     this.view().setUint32(this.hostLog, this.base + 9, true);
+    // the other host extensions: each struct, its functions in the header's order
+    for (const [id, fns] of Object.entries(HOST_EXTENSIONS)) {
+      const at = this.take(4 * fns.length);
+      fns.forEach((f, i) => this.view().setUint32(at + 4 * i, this.base + TRAMPOLINES.indexOf(f), true));
+      this.hostExts.set(id, at);
+    }
 
     const entry = x.entry;
     // (the entry is initialised once per module instance — a second plugin of it skips it, as a host does)
@@ -548,13 +600,22 @@ export class ClapHost {
     this.fn(this.u32(this.plugin + PLUGIN.deactivate))(this.plugin);
   }
   private pluginStart(): boolean {
-    return !!this.fn(this.u32(this.plugin + PLUGIN.start))(this.plugin);
+    return this.audio(() => !!this.fn(this.u32(this.plugin + PLUGIN.start))(this.plugin));
   }
   private pluginStop(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.stop))(this.plugin);
+    this.audio(() => this.fn(this.u32(this.plugin + PLUGIN.stop))(this.plugin));
   }
   private pluginReset(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.reset))(this.plugin);
+    this.audio(() => this.fn(this.u32(this.plugin + PLUGIN.reset))(this.plugin));
+  }
+  /** One of the plugin's [audio-thread] functions (plugin.h): this thread is the audio-thread meanwhile. */
+  private audio<T>(f: () => T): T {
+    this.inAudio = true;
+    try {
+      return f();
+    } finally {
+      this.inAudio = false;
+    }
   }
   private pluginDestroy(): void {
     this.fn(this.u32(this.plugin + PLUGIN.destroy))(this.plugin);
@@ -570,7 +631,7 @@ export class ClapHost {
     this.outRaw = [];
     const d = this.view();
     d.setBigInt64(this.proc, this.steady, true);
-    const status = this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc);
+    const status = this.audio(() => this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc));
     this.steady += BigInt(d.getUint32(this.proc + 8, true));
     this.runCallback();
     return status;
