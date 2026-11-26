@@ -18,6 +18,7 @@ import { CLAP_EVENT, writeMidi, writeNote, writeParam, writeTransport } from './
 import { utf8Decode, utf8Encode } from './utf8.js';
 import { wasiImports } from './wasi.js';
 import { memoryImportOf, type MemoryImport } from './memoryImport.js';
+import { bundleOf } from './bundle.js';
 
 /** How many of what the plugin told (values, gestures) are kept until told() takes them. */
 const TOLD_KEPT = 1024;
@@ -480,6 +481,10 @@ export class ClapHost {
   /** The plugin in `bytes`, started (not yet activated). */
   static async load(bytes: Uint8Array<ArrayBuffer>, pluginId?: string): Promise<ClapHost> {
     return ClapHost.of(await WebAssembly.compile(bytes), pluginId, memoryImportOf(bytes));
+  }
+  /** The plugin `pluginId` of a WCLAP bundle (its `.tar.gz`; WebCLAP README), started (not yet activated). */
+  static async loadBundle(tarGz: Uint8Array, pluginId?: string): Promise<ClapHost> {
+    return ClapHost.load((await bundleOf(tarGz)).module, pluginId);
   }
   /** The plugin of a compiled module, started (not yet activated). */
   /** The plugin `pluginId` (by default the factory's first) of a compiled module, started (not yet activated). */

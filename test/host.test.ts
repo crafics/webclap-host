@@ -1,13 +1,12 @@
 // What the host offers a plugin (host.h, ext/*.h at CLAP 1.2.10): every field of clap_host set, every host extension
 // it names with no NULL function, the answers a one-thread host gives. Read the way a plugin reads them - through the
-// plugin's own memory and the function table - on a plugin of another toolchain (clack gain, T5's corpus).
+// plugin's own memory and the function table - on a plugin of another toolchain (clack gain, test/plugins).
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ClapHost } from '../src/host.js';
 
-const CORPUS = process.env.FW_WCLAP_CORPUS ?? path.resolve(import.meta.dirname, '../../../../tools-extern');
-const GAIN = path.join(CORPUS, 'webclap-examples/clack/clack_plugin_gain.wasm');
+const GAIN = path.join(import.meta.dirname, 'plugins/clack/clack_plugin_gain.wasm');
 
 describe.skipIf(!existsSync(GAIN))('the host a plugin sees', () => {
   it('clap_host: its version, its texts, every function', async () => {
@@ -43,11 +42,12 @@ describe.skipIf(!existsSync(GAIN))('the host a plugin sees', () => {
   });
 });
 
-const SIGNALSMITH = path.join(CORPUS, 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm');
+const SIGNALSMITH = path.join(import.meta.dirname, 'plugins/signalsmith-basics/basics.wclap.tar.gz');
 describe.skipIf(!existsSync(SIGNALSMITH))('an imported memory', () => {
   it("its limits read from the module's bytes, as the binary declares them; the module's six plugins", async () => {
     const { memoryImportOf } = await import('../src/memoryImport.js');
-    const bytes = new Uint8Array(readFileSync(SIGNALSMITH));
+    const { bundleOf } = await import('../src/bundle.js');
+    const bytes = (await bundleOf(new Uint8Array(readFileSync(SIGNALSMITH)))).module;
     expect(memoryImportOf(bytes)).toEqual({ module: 'env', name: 'memory', initial: 2, maximum: 32768, shared: true });
     const h = await ClapHost.load(bytes);
     expect(h.plugins.length).toBe(6);

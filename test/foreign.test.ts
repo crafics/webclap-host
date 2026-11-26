@@ -9,17 +9,19 @@ import { describe, expect, it } from 'vitest';
 import { ClapHost } from '../src/host.js';
 
 const CORPUS = process.env.FW_WCLAP_CORPUS ?? path.resolve(import.meta.dirname, '../../../../tools-extern');
+/** The plugins kept in this repository, each folder with its licence (test/plugins/README.md). */
+const HERE = path.join(import.meta.dirname, 'plugins');
 
 /** Each plugin, where it came from, and what it is: an instrument plays a note, an effect is fed noise. */
 const PLUGINS = [
   { name: 'Simple Sine (openDAW Commons, CC0; Emscripten)', file: 'simple-sine/simple-sine.wclap', kind: 'instrument' },
-  { name: 'clack gain (MIT/Apache; Rust)', file: 'webclap-examples/clack/clack_plugin_gain.wasm', kind: 'effect' },
-  { name: 'clack polysynth (MIT/Apache; Rust)', file: 'webclap-examples/clack/clack_plugin_polysynth.wasm', kind: 'instrument' },
-  { name: 'Signalsmith basics (MIT; wasi-sdk)', file: 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm', kind: 'effect' },
-  { name: 'signalsmith-clap-cpp: example-synth (BSL-1.0; wasi-sdk)', file: 'webclap-examples/signalsmith-clap-cpp/example-plugins.wclap/module.wasm', kind: 'instrument', id: 'uk.co.signalsmith-audio.plugins.example-synth' },
-  { name: 'signalsmith-clap-cpp: example-audio-plugin (BSL-1.0; wasi-sdk)', file: 'webclap-examples/signalsmith-clap-cpp/example-plugins.wclap/module.wasm', kind: 'effect', id: 'uk.co.signalsmith-audio.plugins.example-audio-plugin' },
-  { name: 'Signalsmith basics: reverb (MIT; wasi-sdk)', file: 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm', kind: 'effect', id: 'uk.co.signalsmith.basics.reverb' },
-] as { name: string; file: string; kind: 'instrument' | 'effect'; id?: string }[];
+  { name: 'clack gain (MIT/Apache; Rust)', file: 'clack/clack_plugin_gain.wasm', here: true, kind: 'effect' },
+  { name: 'clack polysynth (MIT/Apache; Rust)', file: 'clack/clack_plugin_polysynth.wasm', here: true, kind: 'instrument' },
+  { name: 'Signalsmith basics (MIT; wasi-sdk)', file: 'signalsmith-basics/basics.wclap.tar.gz', here: true, kind: 'effect' },
+  { name: 'signalsmith-clap-cpp: example-synth (BSL-1.0; wasi-sdk)', file: 'signalsmith-clap-cpp/example-plugins.wclap.tar.gz', here: true, kind: 'instrument', id: 'uk.co.signalsmith-audio.plugins.example-synth' },
+  { name: 'signalsmith-clap-cpp: example-audio-plugin (BSL-1.0; wasi-sdk)', file: 'signalsmith-clap-cpp/example-plugins.wclap.tar.gz', here: true, kind: 'effect', id: 'uk.co.signalsmith-audio.plugins.example-audio-plugin' },
+  { name: 'Signalsmith basics: reverb (MIT; wasi-sdk)', file: 'signalsmith-basics/basics.wclap.tar.gz', here: true, kind: 'effect', id: 'uk.co.signalsmith.basics.reverb' },
+] as { name: string; file: string; here?: boolean; kind: 'instrument' | 'effect'; id?: string }[];
 
 /**
  * KNOWN RED, measured 26.11. with the host as it was (P1): the step where each plugin fails and why. Pinned, so each
@@ -37,7 +39,8 @@ const FRAMES = 128;
 async function play(file: string, kind: 'instrument' | 'effect', id?: string): Promise<string> {
   let step = 'load';
   try {
-    const host = await ClapHost.load(new Uint8Array(readFileSync(file)), id);
+    const bytes = new Uint8Array(readFileSync(file));
+    const host = file.endsWith('.tar.gz') ? await ClapHost.loadBundle(bytes, id) : await ClapHost.load(bytes, id);
     step = 'activate';
     host.activate(48000, FRAMES, 120);
     step = 'start';
@@ -69,10 +72,10 @@ async function play(file: string, kind: 'instrument' | 'effect', id?: string): P
   }
 }
 
-describe.skipIf(!existsSync(CORPUS))('T5: WCLAPs of other toolchains through this host', () => {
+describe('T5: WCLAPs of other toolchains through this host', () => {
   for (const p of PLUGINS) {
-    it(p.name, async () => {
-      const file = path.join(CORPUS, p.file);
+    it.skipIf(!p.here && !existsSync(CORPUS))(p.name, async () => {
+      const file = path.join(p.here ? HERE : CORPUS, p.file);
       expect(existsSync(file), `${file} (FW_WCLAP_CORPUS)`).toBe(true);
       expect(await play(file, p.kind, p.id)).toBe(KNOWN[p.name] ?? 'plays');
     });
