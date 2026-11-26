@@ -1,0 +1,27 @@
+{
+  "name": "@crafics/webclap-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A host for WebCLAP plugins (WCLAP): any WebAssembly module that exports the CLAP API, loaded and played as the CLAP headers and the WebCLAP README describe it.",
+  "keywords": ["clap", "wclap", "webclap", "wasm", "audio", "plugin", "host"],
+  "author": "Mani Weber",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0"
+  }
+}
