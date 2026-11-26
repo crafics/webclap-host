@@ -40,8 +40,11 @@ No dependencies. It runs in a browser, in an AudioWorklet (no `TextEncoder` ther
 `create → init → activate → start_processing → process … → stop_processing → deactivate → destroy`, with the checks
 and texts of clap-helpers (`plugin.hxx`, `CheckingLevel::Minimal`): activated twice, an invalid rate or block size,
 deactivated twice, start/stop/reset/process on a deactivated plugin, start or stop twice, process without start,
-destroy while active, latency or tail before activate. The host never breaks them; in **strict mode** (tests) it
-throws on each with that text — the faustwasm-webclap test `test/lifecycle.ts` is its first form.
+destroy while active, latency or tail before activate. The host never breaks them, whatever its caller asks: it
+activates a plugin again only after deactivating it, starts processing before a block, stops before deactivating,
+deactivates before destroying; asks latency and tail only while active. Each call into the plugin's lifecycle is one
+private method (`pluginActivate` …, `callProcess`), and the tests watch exactly those (`test/lifecycle.ts`, T1) — on
+every way this host and faustwasm-webclap play a plugin.
 
 ### Plugin extensions it asks for
 

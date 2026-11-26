@@ -68,10 +68,12 @@ export interface ClapParam {
 }
 
 /** The host's functions the plugin calls, by their place in the table after `base`. */
-const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log'];
+const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log', 'restart', 'request', 'callback', 'clear'];
 
 // the C structs on wasm32, their offsets
-const PLUGIN = { desc: 0, init: 8, destroy: 12, activate: 16, deactivate: 20, start: 24, stop: 28, reset: 32, process: 36, extension: 40 };
+const PLUGIN = { desc: 0, init: 8, destroy: 12, activate: 16, deactivate: 20, start: 24, stop: 28, reset: 32, process: 36, extension: 40, mainThread: 44 };
+/** The CLAP version this host is written against (version.h at 1.2.10): clap_host.clap_version. */
+const CLAP_VERSION = [1, 2, 10];
 const DESC = { id: 12, name: 16, vendor: 20, url: 24, manual: 28, support: 32, version: 36, description: 40, features: 44 };
 const INFO = { id: 0, flags: 4, name: 12, module: 268, min: 1296, max: 1304, init: 1312, size: 1320 };
 /** Room for each event of a block (the largest, clap_event_transport, is 104 bytes) and how many a block may carry. */
@@ -82,13 +84,16 @@ const TRANSPORT_SIZE = 104;
 
 /** The wrappers: size(list), get(list, i), write(stream, ptr, n), read(stream, ptr, n), push(list, event), the host's
  *  get_extension(host, id), its clap.webview send(host, ptr, n), its clap.params request_flush(host) and rescan(host,
- *  flags), its clap.log log(host, severity, msg) — each calls its import. */
+ *  flags), its clap.log log(host, severity, msg), the host's request_restart, request_process and request_callback(host),
+ *  its clap.params clear(host, id, flags) — each calls its import. */
 function trampolineBytes(): Uint8Array<ArrayBuffer> {
   const str = (s: string) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
-  const section = (id: number, body: number[]) => [id, body.length, ...body];
+  // a section's size as LEB128 (the import section passes 127 bytes)
+  const uleb = (n: number): number[] => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...uleb(n >>> 7)]);
+  const section = (id: number, body: number[]) => [id, ...uleb(body.length), ...body];
   const names = TRAMPOLINES;
-  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6];
-  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3];
+  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6, 4, 4, 4, 6];
+  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3, 1, 1, 1, 3];
   const bodies = names.map((_, i) => {
     const b = [0, ...Array.from({ length: params[i] }, (_, k) => [0x20, k]).flat(), 0x10, i, 0x0b];
     return [b.length, ...b];
@@ -132,7 +137,23 @@ export class ClapHost {
   /** Where this host says the plugin's bundle is (clap_entry.init) — the plugin's page is a `file:` URI under it. */
   static readonly BUNDLE = '/plugin.wclap';
   /** The name this host gives itself (clap_host.name) — a plugin's page may look by it; set before a plugin is loaded. */
-  static NAME = 'faustwasm-webclap host';
+  static NAME = 'webclap-host';
+  /** clap_host.vendor, url, version (host.h): who made the host, where it is, which version. */
+  static VENDOR = 'webclap-host';
+  static URL = 'https://github.com/crafics/webclap-host';
+  static VERSION = '0.1.0';
+  /** How often the plugin asked to be restarted (clap_host.request_restart): deactivated and activated again — the
+   *  caller's to do, between blocks. */
+  restartAsked = 0;
+  /** How often the plugin asked to be processed (clap_host.request_process) — a caller that sleeps a plugin wakes it. */
+  processAsked = 0;
+  /** A callback asked (clap_host.request_callback), not yet run. */
+  private callbackDue = false;
+  /** Where the plugin is in its lifecycle (plugin.h): the host keeps the order, whatever its caller asks. */
+  private active = false;
+  private processing = false;
+  /** clap_process.steady_time: the frames processed since activate. */
+  private steady = 0n;
   readonly descriptor: { id: string; name: string; vendor: string; version: string; features: string[] };
   readonly params: ClapParam[] = [];
   readonly audioIn: number;
@@ -237,22 +258,46 @@ export class ClapHost {
           this.toPage.push(new Uint8Array(this.x.memory.buffer.slice(p, p + n)));
           return 1;
         },
+        // clap_host (host.h): what the plugin asks of its host, kept for the caller (restart, process) or done here
+        // (a callback: plugin.on_main_thread, after the call it was asked in — this host is one thread)
+        restart: () => {
+          this.restartAsked++;
+        },
+        request: () => {
+          this.processAsked++;
+        },
+        callback: () => {
+          this.callbackDue = true;
+        },
+        // clap_host_params.clear: a param's automation and modulation are the caller's (none kept here)
+        clear: () => {},
       },
     }).exports;
     this.base = table.length;
     table.grow(TRAMPOLINES.length);
     TRAMPOLINES.forEach((k, i) => table.set(this.base + i, t[k]));
-    // the host: its get_extension (offset 32 of clap_host) — clap.webview/3, whose send keeps what the page is told
+    // clap_host (host.h), every field: clap_version, host_data, name, vendor, url, version, get_extension,
+    // request_restart, request_process, request_callback
     this.host = this.take(48);
-    new Uint8Array(x.memory.buffer, this.host, 48).fill(0);
-    this.view().setUint32(this.host + 32, this.base + 5, true);
-    this.view().setUint32(this.host + 16, this.text(ClapHost.NAME), true);
+    {
+      const d = this.view();
+      CLAP_VERSION.forEach((v, i) => d.setUint32(this.host + 4 * i, v, true));
+      d.setUint32(this.host + 12, 0, true);
+      d.setUint32(this.host + 16, this.text(ClapHost.NAME), true);
+      d.setUint32(this.host + 20, this.text(ClapHost.VENDOR), true);
+      d.setUint32(this.host + 24, this.text(ClapHost.URL), true);
+      d.setUint32(this.host + 28, this.text(ClapHost.VERSION), true);
+      d.setUint32(this.host + 32, this.base + 5, true);
+      d.setUint32(this.host + 36, this.base + 10, true);
+      d.setUint32(this.host + 40, this.base + 11, true);
+      d.setUint32(this.host + 44, this.base + 12, true);
+    }
     this.hostWebview = this.take(4);
     this.view().setUint32(this.hostWebview, this.base + 6, true);
-    // clap_host_params: rescan, clear (never called here), request_flush
+    // clap_host_params: rescan, clear, request_flush
     this.hostParams = this.take(12);
-    new Uint8Array(x.memory.buffer, this.hostParams, 12).fill(0);
     this.view().setUint32(this.hostParams, this.base + 8, true);
+    this.view().setUint32(this.hostParams + 4, this.base + 13, true);
     this.view().setUint32(this.hostParams + 8, this.base + 7, true);
     // clap_host_log: log
     this.hostLog = this.take(4);
@@ -339,8 +384,15 @@ export class ClapHost {
 
   /** Ready to play at `sampleRate`, blocks of up to `frames`, at `bpm` (the transport not playing). */
   activate(sampleRate: number, frames: number, bpm = 120): void {
+    if (!(sampleRate > 0)) throw new Error(`a sample rate of ${sampleRate}`);
+    if (!(frames >= 1 && frames <= 2147483647)) throw new Error(`a block of ${frames} frames`);
+    // (activated again — another rate, another block size: plugin.h asks for a deactivated plugin)
+    if (this.active) this.deactivate();
     this.frames = frames;
-    if (!this.fn(this.u32(this.plugin + PLUGIN.activate))(this.plugin, sampleRate, 1, frames)) throw new Error('activate failed');
+    if (!this.pluginActivate(sampleRate, frames)) throw new Error('activate failed');
+    this.active = true;
+    this.steady = 0n;
+    this.runCallback();
     // (activated again — another rate, another block size: the last activation's buffers go back, these replace them)
     for (const p of this.activation) this.give(p);
     this.activation = [];
@@ -393,6 +445,7 @@ export class ClapHost {
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
     const f = new Float32Array(this.x.memory.buffer);
     this.ins.forEach((p, c) => f.set(inputs[c] ?? new Float32Array(this.frames), p / 4));
+    this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
     const g = new Float32Array(this.x.memory.buffer);
@@ -422,6 +475,7 @@ export class ClapHost {
       const f = new Float32Array(this.x.memory.buffer);
       this.ins.forEach((p, c) => (inputs[c] ? f.set(inputs[c].subarray(from, from + n), p / 4) : f.fill(0, p / 4, p / 4 + n)));
     }
+    this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
     d.setUint32(this.proc + 8, this.frames, true);
@@ -429,29 +483,79 @@ export class ClapHost {
     for (let c = 0; c < outputs.length && c < this.outs.length; c++) outputs[c].set(g.subarray(this.outs[c] / 4, this.outs[c] / 4 + n), from);
   }
 
+  // the calls into the plugin's lifecycle (clap_plugin), one each: what a watcher of the lifecycle sees (the tests' T1)
+  private pluginActivate(sampleRate: number, frames: number): boolean {
+    return !!this.fn(this.u32(this.plugin + PLUGIN.activate))(this.plugin, sampleRate, 1, frames);
+  }
+  private pluginDeactivate(): void {
+    this.fn(this.u32(this.plugin + PLUGIN.deactivate))(this.plugin);
+  }
+  private pluginStart(): boolean {
+    return !!this.fn(this.u32(this.plugin + PLUGIN.start))(this.plugin);
+  }
+  private pluginStop(): void {
+    this.fn(this.u32(this.plugin + PLUGIN.stop))(this.plugin);
+  }
+  private pluginReset(): void {
+    this.fn(this.u32(this.plugin + PLUGIN.reset))(this.plugin);
+  }
+  private pluginDestroy(): void {
+    this.fn(this.u32(this.plugin + PLUGIN.destroy))(this.plugin);
+  }
+  /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
+  private startIfStopped(): void {
+    if (!this.active) throw new Error('process before activate');
+    if (!this.processing && !this.startProcessing()) throw new Error('start_processing failed');
+  }
   /** The plugin's process over the block set up — what it pushes meanwhile is the block's (pushed()). */
   private callProcess(): number {
+    if (!this.processing) throw new Error('process while not processing');
     this.outRaw = [];
-    return this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc);
+    const d = this.view();
+    d.setBigInt64(this.proc, this.steady, true);
+    const status = this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc);
+    this.steady += BigInt(d.getUint32(this.proc + 8, true));
+    this.runCallback();
+    return status;
+  }
+  /** plugin.on_main_thread, when the plugin asked for it (clap_host.request_callback): run after the call it was asked
+   *  in returns — one thread here, so that call's end is this host's next main-thread moment. */
+  private runCallback(): void {
+    if (!this.callbackDue) return;
+    this.callbackDue = false;
+    const f = this.u32(this.plugin + PLUGIN.mainThread);
+    if (f) this.fn(f)(this.plugin);
   }
   /** The status the last block returned (clap_process_status: 0 error, 1 continue, 2 continue if not quiet, 3 tail,
    *  4 sleep). */
   lastStatus = 1;
   /** The plugin's lifecycle beyond activate (clap_plugin): deactivate, start and stop processing, reset, destroy. */
+  // (each keeps plugin.h's order: what does not fit the plugin's state now is done first, or not asked of the plugin)
   deactivate(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.deactivate))(this.plugin);
+    if (!this.active) return;
+    if (this.processing) this.stopProcessing();
+    this.pluginDeactivate();
+    this.active = false;
+    this.runCallback();
   }
   startProcessing(): boolean {
-    return !!this.fn(this.u32(this.plugin + PLUGIN.start))(this.plugin);
+    if (!this.active) throw new Error('start_processing before activate');
+    if (this.processing) return true;
+    this.processing = this.pluginStart();
+    return this.processing;
   }
   stopProcessing(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.stop))(this.plugin);
+    if (!this.processing) return;
+    this.pluginStop();
+    this.processing = false;
   }
   reset(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.reset))(this.plugin);
+    if (!this.active) return;
+    this.pluginReset();
   }
   destroy(): void {
-    this.fn(this.u32(this.plugin + PLUGIN.destroy))(this.plugin);
+    if (this.active) this.deactivate();
+    this.pluginDestroy();
     for (const p of this.owned) this.x.free(p);
     this.owned.clear();
   }
@@ -518,6 +622,7 @@ export class ClapHost {
     const aout = d.getUint32(this.proc + 20, true);
     d.setBigUint64(aout + 16, 0n, true);
     d.setUint32(this.proc + 8, n, true);
+    this.startIfStopped();
     const status = this.callProcess();
     this.lastStatus = status;
     this.events = [];
@@ -563,11 +668,15 @@ export class ClapHost {
     return out;
   }
   /** Its latency in samples (clap.latency), its tail in samples (clap.tail; 4294967295: endless) — null without. */
+  // (both in samples, so known only once the plugin has its sample rate: asked only while active — clap-helpers
+  // reports either asked before activate)
   latency(): number | null {
+    if (!this.active) throw new Error('latency before activate');
     const ext = this.extension('clap.latency');
     return ext ? this.fn(this.u32(ext))(this.plugin) >>> 0 : null;
   }
   tail(): number | null {
+    if (!this.active) throw new Error('tail before activate');
     const ext = this.extension('clap.tail');
     return ext ? this.fn(this.u32(ext))(this.plugin) >>> 0 : null;
   }
