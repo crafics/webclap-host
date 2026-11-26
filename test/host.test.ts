@@ -54,3 +54,12 @@ describe.skipIf(!existsSync(SIGNALSMITH))('an imported memory', () => {
     expect(h.memoryBytes()).toBeGreaterThan(0);
   });
 });
+
+describe.skipIf(!existsSync(SIGNALSMITH))('conformance on a plugin that imports its memory', () => {
+  it("reads the memory's limits from the bytes and runs the tests", async () => {
+    const { bundleOf } = await import('../src/bundle.js');
+    const { conformance } = await import('../src/conformance.js');
+    const results = await conformance((await bundleOf(new Uint8Array(readFileSync(SIGNALSMITH)))).module, { only: ['descriptor-consistency', 'process-audio-basic-out-of-place'] });
+    expect(results.map((r) => [r.test, r.status])).toEqual([['descriptor-consistency', 'passed'], ['process-audio-basic-out-of-place', 'passed']]);
+  }, 120_000);
+});

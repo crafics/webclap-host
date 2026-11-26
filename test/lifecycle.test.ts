@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { watchLifecycle } from '../src/lifecycle.js';
 
 class StandIn {
-  pluginActivate(_rate?: number, _frames?: number) {}
+  pluginActivate(_rate?: number, _frames?: number) {
+    return true;
+  }
   pluginDeactivate() {}
   pluginStart() {
     return true;

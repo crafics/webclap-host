@@ -4,11 +4,9 @@
  */
 
 /**
- * A small CLAP host for one WebCLAP module without imports — the ones this package builds. A host plays its plugins
- * through it (FaustWave's engine plays every patch so, in its audio worklet), the tests play a plugin through it against
- * faustwasm, and its tail is measured through it. It speaks what the adapter speaks: the factory, audio and note ports, params (with text), state, notes and param values on their sample, the
- * transport's tempo, what the plugin tells the host (values, gestures), latency and tail, the page (clap.gui webview,
- * clap.webview/3: its uri, a message from it). Not a host for anyone's plugin.
+ * A host for any WCLAP, as the CLAP headers and the WebCLAP README describe one (ARCHITECTURE.md): it loads the module
+ * (WASI, its memory, its table, its allocator), keeps the plugin's lifecycle, plays blocks with their events on their
+ * samples, and offers the host side CLAP names. One thread; no dependencies — it runs in an AudioWorklet too.
  *
  * The plugin calls back into the host (the event list, the state streams) through its function table, and a table holds
  * only wasm functions — so a few lines of wasm, written here as bytes, wrap the JavaScript ones.
@@ -136,6 +134,9 @@ interface Wclap {
   entry: number;
   /** Where the module's own lines (WASI stdout and stderr) go: the host playing it. */
   log: (severity: number, message: string) => void;
+  /** Its entry initialised, and how many of its plugins live. */
+  inited: boolean;
+  live: number;
 }
 function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, bundle: string): Wclap {
   // the imports a WCLAP may have (WebCLAP README): WASI preview1, a memory; anything else is refused by name
@@ -153,7 +154,7 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
     } else if (i.module === 'wasi' && i.name === 'thread-spawn') throw new Error('the plugin starts threads of its own (wasi thread-spawn): this host plays on one thread');
     else throw new Error(`the plugin imports ${i.module}.${i.name} (${i.kind}), which this host does not offer (a WCLAP may import WASI and its memory)`);
   }
-  const w = { log: (_s: number, _m: string) => {} } as Wclap;
+  const w = { log: (_s: number, _m: string) => {}, inited: false, live: 0 } as unknown as Wclap;
   if (wasi.length) imports.wasi_snapshot_preview1 = wasiImports(wasi, { memory: () => w.memory, bundle, log: (s, m) => w.log(s, m) });
   const x = new WebAssembly.Instance(module, imports).exports as Record<string, unknown>;
   const tables = Object.values(x).filter((v): v is WebAssembly.Table => v instanceof WebAssembly.Table);
@@ -225,6 +226,9 @@ export class ClapHost {
   readonly params: ClapParam[] = [];
   readonly audioIn: number;
   readonly audioOut: number;
+  /** Each audio port's channels, input and output (clap.audio-ports); `audioIn`, `audioOut`: the first port's. */
+  readonly inPorts: number[] = [];
+  readonly outPorts: number[] = [];
   readonly notes: boolean;
   /** The plugin has a state (clap.state). */
   get hasState(): boolean {
@@ -250,6 +254,8 @@ export class ClapHost {
   private hostExts = new Map<string, number>();
   /** Inside one of the plugin's [audio-thread] functions (thread-check). */
   private inAudio = false;
+  /** The plugin's gui made (clap.gui create), to be destroyed with it. */
+  private guiMade = false;
   private outEvents: ClapOut[] = [];
   /** What the plugin told, kept for told() — the latest TOLD_KEPT: a host that never asks (an engine playing its
    *  plugins) let it grow on the audio thread for as long as it played. */
@@ -287,7 +293,7 @@ export class ClapHost {
   private scratch = 0;
   private frames = 0;
 
-  private constructor(x: Wclap, again = false, pluginId?: string) {
+  private constructor(x: Wclap, pluginId?: string) {
     this.x = x;
     x.log = (severity, message) => this.logs.push({ severity, message });
     const table = x.table;
@@ -297,7 +303,7 @@ export class ClapHost {
         get: (_l: number, i: number) => this.events[i],
         write: (_s: number, p: number, n: bigint) => {
           const k = this.streamChunk ? Math.min(Number(n), this.streamChunk) : Number(n);
-          this.stream.push(...new Uint8Array(this.x.memory.buffer, p, k));
+          for (const b of new Uint8Array(this.x.memory.buffer, p, k)) this.stream.push(b);
           return BigInt(k);
         },
         read: (_s: number, p: number, n: bigint) => {
@@ -378,13 +384,12 @@ export class ClapHost {
     // request_restart, request_process, request_callback
     this.host = this.take(48);
     {
+      // (the texts allocated first: an allocation may grow the memory, and a view taken before it would be gone)
+      const texts = [ClapHost.NAME, ClapHost.VENDOR, ClapHost.URL, ClapHost.VERSION].map((t) => this.text(t));
       const d = this.view();
       CLAP_VERSION.forEach((v, i) => d.setUint32(this.host + 4 * i, v, true));
       d.setUint32(this.host + 12, 0, true);
-      d.setUint32(this.host + 16, this.text(ClapHost.NAME), true);
-      d.setUint32(this.host + 20, this.text(ClapHost.VENDOR), true);
-      d.setUint32(this.host + 24, this.text(ClapHost.URL), true);
-      d.setUint32(this.host + 28, this.text(ClapHost.VERSION), true);
+      texts.forEach((p, i) => d.setUint32(this.host + 16 + 4 * i, p, true));
       d.setUint32(this.host + 32, this.base + 5, true);
       d.setUint32(this.host + 36, this.base + 10, true);
       d.setUint32(this.host + 40, this.base + 11, true);
@@ -408,8 +413,11 @@ export class ClapHost {
     }
 
     const entry = x.entry;
-    // (the entry is initialised once per module instance — a second plugin of it skips it, as a host does)
-    if (!again && !this.fn(this.u32(entry + 12))(this.text(ClapHost.BUNDLE))) throw new Error('clap_entry.init failed');
+    // (the entry is initialised once per module instance while it has plugins - plugin-entry.h: init once, deinit after)
+    if (!x.inited) {
+      if (!this.fn(this.u32(entry + 12))(this.text(ClapHost.BUNDLE))) throw new Error('clap_entry.init failed');
+      x.inited = true;
+    }
     const factory = this.fn(this.u32(entry + 20))(this.text('clap.plugin-factory'));
     if (!factory) throw new Error('no plugin factory');
     const count = this.fn(this.u32(factory))(factory);
@@ -430,16 +438,29 @@ export class ClapHost {
       features,
     };
     this.plugin = this.fn(this.u32(factory + 8))(factory, this.host, this.u32(desc + DESC.id));
-    if (!this.plugin || !this.fn(this.u32(this.plugin + PLUGIN.init))(this.plugin)) throw new Error('the plugin did not start');
+    if (!this.plugin) throw new Error('the factory made no plugin');
+    if (!this.fn(this.u32(this.plugin + PLUGIN.init))(this.plugin)) {
+      // (plugin.h: "If init returns false, the host must destroy the plugin instance.")
+      this.pluginDestroy();
+      throw new Error('the plugin did not start (init returned false)');
+    }
+    x.live++;
+    // every audio port's channels (clap.audio-ports: clap_audio_port_info's channel_count at 264); the caller plays the
+    // first port of each side, the others get silence and are not read
     const ports = this.extension('clap.audio-ports');
-    const channels = (input: boolean) => {
-      if (!ports || !this.fn(this.u32(ports))(this.plugin, input)) return 0;
+    const channels = (input: boolean): number[] => {
+      if (!ports) return [];
+      const n = this.fn(this.u32(ports))(this.plugin, input);
       const info = this.take(296);
-      this.fn(this.u32(ports + 4))(this.plugin, 0, input, info);
-      return this.u32(info + 264);
+      const out: number[] = [];
+      for (let i = 0; i < n; i++) out.push(this.fn(this.u32(ports + 4))(this.plugin, i, input, info) ? this.u32(info + 264) : 0);
+      this.give(info);
+      return out;
     };
-    this.audioIn = channels(true);
-    this.audioOut = channels(false);
+    this.inPorts = channels(true);
+    this.outPorts = channels(false);
+    this.audioIn = this.inPorts[0] ?? 0;
+    this.audioOut = this.outPorts[0] ?? 0;
     const notes = this.extension('clap.note-ports');
     this.notes = !!notes && this.fn(this.u32(notes))(this.plugin, true) > 0;
     this.paramsExt = this.extension('clap.params');
@@ -489,12 +510,12 @@ export class ClapHost {
   /** The plugin of a compiled module, started (not yet activated). */
   /** The plugin `pluginId` (by default the factory's first) of a compiled module, started (not yet activated). */
   static of(module: WebAssembly.Module, pluginId?: string, memoryImport: MemoryImport | null = null): ClapHost {
-    return new ClapHost(wclapOf(module, memoryImport, ClapHost.BUNDLE), false, pluginId);
+    return new ClapHost(wclapOf(module, memoryImport, ClapHost.BUNDLE), pluginId);
   }
   /** A second plugin from the same module instance (its factory asked again) — as a DAW makes two tracks of one
    *  plugin through the wclap-bridge, which keeps one instance per .wclap. */
   another(pluginId?: string): ClapHost {
-    return new ClapHost(this.x, true, pluginId);
+    return new ClapHost(this.x, pluginId);
   }
 
   /** Ready to play at `sampleRate`, blocks of up to `frames`, at `bpm` (the transport not playing). */
@@ -518,23 +539,30 @@ export class ClapHost {
       this.activation.push(p);
       return p;
     };
-    const buffer = (n: number, chans: number[]) => {
-      const arr = take(4 * Math.max(n, 1));
-      for (let c = 0; c < n; c++) {
-        chans.push(take(4 * frames));
-        this.view().setUint32(arr + 4 * c, chans[c], true);
-      }
-      const b = take(24);
-      const d = this.view();
-      d.setUint32(b, arr, true);
-      d.setUint32(b + 4, 0, true);
-      d.setUint32(b + 8, n, true);
-      d.setUint32(b + 12, 0, true);
-      d.setBigUint64(b + 16, 0n, true);
-      return b;
+    // one clap_audio_buffer (24 bytes: data32, data64, channel_count, latency, constant_mask) for every port, each
+    // channel a block of silence; the first port's channels are the caller's (ins, outs)
+    const buffers = (ports: number[], first: number[]) => {
+      const list = take(24 * Math.max(ports.length, 1));
+      ports.forEach((n, k) => {
+        const arr = take(4 * Math.max(n, 1));
+        for (let c = 0; c < n; c++) {
+          const ch = take(4 * frames);
+          new Float32Array(this.x.memory.buffer, ch, frames).fill(0);
+          if (k === 0) first.push(ch);
+          this.view().setUint32(arr + 4 * c, ch, true);
+        }
+        const d = this.view();
+        const b = list + 24 * k;
+        d.setUint32(b, arr, true);
+        d.setUint32(b + 4, 0, true);
+        d.setUint32(b + 8, n, true);
+        d.setUint32(b + 12, 0, true);
+        d.setBigUint64(b + 16, 0n, true);
+      });
+      return list;
     };
-    const ain = buffer(this.audioIn, this.ins);
-    const aout = buffer(this.audioOut, this.outs);
+    const ain = buffers(this.inPorts, this.ins);
+    const aout = buffers(this.outPorts, this.outs);
     this.transport = take(TRANSPORT_SIZE);
     this.proc = take(40);
     const d = this.view();
@@ -545,10 +573,10 @@ export class ClapHost {
     d.setFloat64(this.transport + 40, bpm, true);
     d.setUint32(this.proc + 8, frames, true);
     d.setUint32(this.proc + 12, this.transport, true);
-    d.setUint32(this.proc + 16, this.audioIn ? ain : 0, true);
-    d.setUint32(this.proc + 20, aout, true);
-    d.setUint32(this.proc + 24, this.audioIn ? 1 : 0, true);
-    d.setUint32(this.proc + 28, 1, true);
+    d.setUint32(this.proc + 16, this.inPorts.length ? ain : 0, true);
+    d.setUint32(this.proc + 20, this.outPorts.length ? aout : 0, true);
+    d.setUint32(this.proc + 24, this.inPorts.length, true);
+    d.setUint32(this.proc + 28, this.outPorts.length, true);
     d.setUint32(this.proc + 32, this.list, true);
     d.setUint32(this.proc + 36, this.outList, true);
   }
@@ -559,7 +587,8 @@ export class ClapHost {
     if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
     const f = new Float32Array(this.x.memory.buffer);
-    this.ins.forEach((p, c) => f.set(inputs[c] ?? new Float32Array(this.frames), p / 4));
+    // (an input longer than the block is cut to it: its buffer holds one block)
+    this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
     this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
@@ -582,10 +611,10 @@ export class ClapHost {
   /** `n` frames (at most the activated block) with `events` (their time from the range's start) into `outputs` from
    *  `from` on — a block split where the transport changes; an effect's `inputs` read from the same place (none: silence). */
   render(outputs: Float32Array[], from: number, n: number, events: ClapEvent[] = [], inputs: Float32Array[] = []): void {
+    if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
     if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
-    const d = this.view();
-    d.setUint32(this.proc + 8, n, true);
+    this.view().setUint32(this.proc + 8, n, true);
     if (this.ins.length) {
       const f = new Float32Array(this.x.memory.buffer);
       this.ins.forEach((p, c) => (inputs[c] ? f.set(inputs[c].subarray(from, from + n), p / 4) : f.fill(0, p / 4, p / 4 + n)));
@@ -593,7 +622,7 @@ export class ClapHost {
     this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
-    d.setUint32(this.proc + 8, this.frames, true);
+    this.view().setUint32(this.proc + 8, this.frames, true);
     const g = new Float32Array(this.x.memory.buffer);
     for (let c = 0; c < outputs.length && c < this.outs.length; c++) outputs[c].set(g.subarray(this.outs[c] / 4, this.outs[c] / 4 + n), from);
   }
@@ -638,7 +667,8 @@ export class ClapHost {
     const d = this.view();
     d.setBigInt64(this.proc, this.steady, true);
     const status = this.audio(() => this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc));
-    this.steady += BigInt(d.getUint32(this.proc + 8, true));
+    // (a fresh view: the plugin may have grown its memory while it processed)
+    this.steady += BigInt(this.view().getUint32(this.proc + 8, true));
     this.runCallback();
     return status;
   }
@@ -679,9 +709,15 @@ export class ClapHost {
   }
   destroy(): void {
     if (this.active) this.deactivate();
+    if (this.guiMade) this.fn(this.u32(this.need(this.extension('clap.gui'), 'clap.gui') + 12))(this.plugin);
     this.pluginDestroy();
     for (const p of this.owned) this.x.free(p);
     this.owned.clear();
+    // (the module's last plugin gone: its entry deinitialised - plugin-entry.h)
+    if (--this.x.live === 0 && this.x.inited) {
+      this.fn(this.u32(this.x.entry + 16))();
+      this.x.inited = false;
+    }
   }
   /** How big the module instance's memory is now (bytes) — what its plugins have taken of it. */
   memoryBytes(): number {
@@ -739,7 +775,7 @@ export class ClapHost {
     if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
     const f = new Float32Array(this.x.memory.buffer);
-    this.ins.forEach((p, c) => f.set(inputs[c] ?? new Float32Array(this.frames), p / 4));
+    this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
     const u = new Uint32Array(this.x.memory.buffer);
     for (const p of this.outs) u.fill(fill >>> 0, p / 4, p / 4 + this.frames);
     const d = this.view();
@@ -750,7 +786,7 @@ export class ClapHost {
     const status = this.callProcess();
     this.lastStatus = status;
     this.events = [];
-    d.setUint32(this.proc + 8, this.frames, true);
+    this.view().setUint32(this.proc + 8, this.frames, true);
     const g = new Float32Array(this.x.memory.buffer);
     return {
       status,
@@ -779,8 +815,11 @@ export class ClapHost {
   /** Param values set outside processing (params.flush) — what the plugin tells back lands in `told()`. */
   flush(events: ClapEvent[] = []): void {
     this.need(this.paramsExt, 'clap.params');
+    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a flush`);
     this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
-    this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
+    const call = () => this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
+    if (this.active) this.audio(call);
+    else call();
     this.events = [];
   }
   /** A read-only param's value as the plugin last told it (its CLAP_EVENT_PARAM_VALUE out of a block) — undefined
@@ -861,27 +900,44 @@ export class ClapHost {
     const n = this.fn(this.u32(ext))(this.plugin, 0, 0);
     const at = this.take(n);
     this.fn(this.u32(ext))(this.plugin, at, n);
-    return this.cstr(at);
+    const uri = this.cstr(at);
+    this.give(at);
+    return uri;
   }
   pageSize(): { width: number; height: number } {
     const ext = this.need(this.extension('clap.gui'), 'clap.gui');
+    // (gui.h: create before anything else of the gui - the webview window API, not floating; destroyed with the plugin)
+    if (!this.guiMade) {
+      const api = this.text('webview');
+      const made = !!this.fn(this.u32(ext + 8))(this.plugin, api, false);
+      this.give(api);
+      if (!made) throw new Error('the plugin made no webview gui (clap.gui create)');
+      this.guiMade = true;
+    }
     const at = this.take(8);
-    if (!this.fn(this.u32(ext + 20))(this.plugin, at, at + 4)) throw new Error('no size');
-    return { width: this.u32(at), height: this.u32(at + 4) };
+    const ok = this.fn(this.u32(ext + 20))(this.plugin, at, at + 4);
+    const size = { width: this.u32(at), height: this.u32(at + 4) };
+    this.give(at);
+    if (!ok) throw new Error('no size');
+    return size;
   }
   /** A message from the page (clap.webview/3 receive): whether the plugin took it. */
   fromPage(bytes: Uint8Array): boolean {
     const ext = this.need(this.extension('clap.webview/3'), 'clap.webview/3');
     const at = this.take(Math.max(bytes.length, 1));
     new Uint8Array(this.x.memory.buffer).set(bytes, at);
-    return !!this.fn(this.u32(ext + 8))(this.plugin, at, bytes.length);
+    const took = !!this.fn(this.u32(ext + 8))(this.plugin, at, bytes.length);
+    this.give(at);
+    return took;
   }
   /** The plugin's state (clap.state save); null: it has no state, or would not give it. */
   saveState(): Uint8Array | null {
     if (!this.stateExt) return null;
     const s = this.stateStream(2);
     this.stream = [];
-    return this.fn(this.u32(this.stateExt))(this.plugin, s) ? new Uint8Array(this.stream) : null;
+    const ok = this.fn(this.u32(this.stateExt))(this.plugin, s);
+    this.give(s);
+    return ok ? new Uint8Array(this.stream) : null;
   }
   /** A state loaded into the plugin (clap.state load): whether it took it — a plugin without a state takes none. */
   loadState(bytes: Uint8Array): boolean {
@@ -889,7 +945,9 @@ export class ClapHost {
     const s = this.stateStream(3);
     this.stream = [...bytes];
     this.readAt = 0;
-    return !!this.fn(this.u32(this.stateExt + 4))(this.plugin, s);
+    const ok = !!this.fn(this.u32(this.stateExt + 4))(this.plugin, s);
+    this.give(s);
+    return ok;
   }
 
   // ---- memory ----

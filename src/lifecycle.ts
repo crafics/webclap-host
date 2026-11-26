@@ -43,7 +43,7 @@ export function watchLifecycle(host: { prototype: object } = ClapHost): { violat
     if (max > INT32_MAX) misbehaving(`The plugin was activated with an invalid maximum frame count: ${max}`); // :381
     if (min > max) misbehaving(`The plugin was activated with an invalid minmum and maximum frame count: min > max: ${min} > ${max}`); // :389
     const r = original.pluginActivate.call(this, sampleRate, frames);
-    s.active = true;
+    s.active = !!r;
     return r;
   };
   proto.pluginDeactivate = function () {

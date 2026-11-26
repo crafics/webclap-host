@@ -13,6 +13,7 @@
  */
 import { CLAP_CORE_SPACE, CLAP_EVENT, CLAP_EVENT_IS_LIVE, writeExpression, writeHeader, writeMidi, writeNote, writeParam, writeTransport, type NoteAddress } from './clapEvents.js';
 import { ClapHost, type ClapEvent, type ClapParam, type ClapTransport } from './host.js';
+import { memoryImportOf } from './memoryImport.js';
 
 export type ConformanceStatus = 'passed' | 'failed' | 'skipped' | 'warning';
 export interface ConformanceResult {
@@ -928,7 +929,9 @@ function stateTest(make: Make, r: Rng, buffered: boolean, binary: boolean) {
 export async function conformance(plugin: WebAssembly.Module | Uint8Array<ArrayBuffer>, o: { only?: string[] } = {}): Promise<ConformanceResult[]> {
   const t0 = performance.now();
   const module = plugin instanceof WebAssembly.Module ? plugin : await WebAssembly.compile(plugin);
-  ClapHost.of(module);
+  // (an imported memory's limits are read from the bytes - a compiled module does not tell them)
+  const memory = plugin instanceof WebAssembly.Module ? null : memoryImportOf(plugin);
+  ClapHost.of(module, undefined, memory);
   const scan = Math.round(performance.now() - t0);
   const results: ConformanceResult[] = [];
   const want = (name: string) => !o.only || o.only.includes(name);
@@ -937,7 +940,7 @@ export async function conformance(plugin: WebAssembly.Module | Uint8Array<ArrayB
   for (const [test, run] of Object.entries(TESTS)) {
     if (!want(test)) continue;
     try {
-      const out = run(() => ClapHost.of(module), new Rng());
+      const out = run(() => ClapHost.of(module, undefined, memory), new Rng());
       if (!out) results.push({ test, status: 'passed' });
       else if (typeof out === 'string') results.push({ test, status: out });
       else results.push({ test, ...out });
