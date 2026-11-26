@@ -16,28 +16,28 @@ const PLUGINS = [
   { name: 'clack gain (MIT/Apache; Rust)', file: 'webclap-examples/clack/clack_plugin_gain.wasm', kind: 'effect' },
   { name: 'clack polysynth (MIT/Apache; Rust)', file: 'webclap-examples/clack/clack_plugin_polysynth.wasm', kind: 'instrument' },
   { name: 'Signalsmith basics (MIT; wasi-sdk)', file: 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm', kind: 'effect' },
-  { name: 'signalsmith-clap-cpp (BSL-1.0; wasi-sdk)', file: 'webclap-examples/signalsmith-clap-cpp/example-plugins.wclap/module.wasm', kind: 'instrument' },
-] as const;
+  { name: 'signalsmith-clap-cpp: example-synth (BSL-1.0; wasi-sdk)', file: 'webclap-examples/signalsmith-clap-cpp/example-plugins.wclap/module.wasm', kind: 'instrument', id: 'uk.co.signalsmith-audio.plugins.example-synth' },
+  { name: 'signalsmith-clap-cpp: example-audio-plugin (BSL-1.0; wasi-sdk)', file: 'webclap-examples/signalsmith-clap-cpp/example-plugins.wclap/module.wasm', kind: 'effect', id: 'uk.co.signalsmith-audio.plugins.example-audio-plugin' },
+  { name: 'Signalsmith basics: reverb (MIT; wasi-sdk)', file: 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm', kind: 'effect', id: 'uk.co.signalsmith.basics.reverb' },
+] as { name: string; file: string; kind: 'instrument' | 'effect'; id?: string }[];
 
 /**
  * KNOWN RED, measured 26.11. with the host as it was (P1): the step where each plugin fails and why. Pinned, so each
  * fix shows here (the entry becomes 'plays') and nothing else breaks unseen. P3 empties this list. (Gone: clack's
  * "free is not a function" - free is optional since P3 step 2; Simple Sine's state crash - a state is asked only of a
- * plugin that has one since step 3.)
+ * plugin that has one since step 3; Signalsmith's imports - WASI and imported shared memory since step 4.)
  */
 const KNOWN: Record<string, string> = {
-  'Signalsmith basics (MIT; wasi-sdk)': 'load: WebAssembly.Instance(): Import #0 "env": module is not an object or function',
-  'signalsmith-clap-cpp (BSL-1.0; wasi-sdk)': 'load: WebAssembly.Instance(): Import #0 "env": module is not an object or function',
 };
 
 const FRAMES = 128;
 
 /** The lifecycle as plugin.h orders it: load, activate, start, process, stop, deactivate, destroy — the first step
  *  that throws, or 'plays' when a second of it sounds, every sample finite. */
-function play(file: string, kind: 'instrument' | 'effect'): string {
+async function play(file: string, kind: 'instrument' | 'effect', id?: string): Promise<string> {
   let step = 'load';
   try {
-    const host = ClapHost.of(new WebAssembly.Module(readFileSync(file)));
+    const host = await ClapHost.load(new Uint8Array(readFileSync(file)), id);
     step = 'activate';
     host.activate(48000, FRAMES, 120);
     step = 'start';
@@ -71,10 +71,10 @@ function play(file: string, kind: 'instrument' | 'effect'): string {
 
 describe.skipIf(!existsSync(CORPUS))('T5: WCLAPs of other toolchains through this host', () => {
   for (const p of PLUGINS) {
-    it(p.name, () => {
+    it(p.name, async () => {
       const file = path.join(CORPUS, p.file);
       expect(existsSync(file), `${file} (FW_WCLAP_CORPUS)`).toBe(true);
-      expect(play(file, p.kind)).toBe(KNOWN[p.name] ?? 'plays');
+      expect(await play(file, p.kind, p.id)).toBe(KNOWN[p.name] ?? 'plays');
     });
   }
 });

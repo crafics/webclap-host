@@ -42,3 +42,15 @@ describe.skipIf(!existsSync(GAIN))('the host a plugin sees', () => {
     expect(h.fn(h.u32(np))(h.host)).toBe(3);
   });
 });
+
+const SIGNALSMITH = path.join(CORPUS, 'webclap-examples/signalsmith-basics/basics.wclap/module.wasm');
+describe.skipIf(!existsSync(SIGNALSMITH))('an imported memory', () => {
+  it("its limits read from the module's bytes, as the binary declares them; the module's six plugins", async () => {
+    const { memoryImportOf } = await import('../src/memoryImport.js');
+    const bytes = new Uint8Array(readFileSync(SIGNALSMITH));
+    expect(memoryImportOf(bytes)).toEqual({ module: 'env', name: 'memory', initial: 2, maximum: 32768, shared: true });
+    const h = await ClapHost.load(bytes);
+    expect(h.plugins.length).toBe(6);
+    expect(h.memoryBytes()).toBeGreaterThan(0);
+  });
+});

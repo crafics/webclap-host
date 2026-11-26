@@ -65,7 +65,11 @@ it.
 
 `wasi_snapshot_preview1` as the README asks of a host "where possible": the bundle read-only in its file system (at the
 path given to `init`), stdout/stderr to the log (`fd_write` on 1 and 2), the clock, random numbers; every other call an
-error code (`ENOSYS`), never a trap. Reference: WebCLAP's `wasi.wasm` (MIT). **Threads** (`wasi:thread-spawn`): not
+error code (`ENOSYS`), never a trap. The signatures, constants and layouts are wasi-libc's `wasip1.h` (`src/wasi.ts`
+names each); reference implementation: WebCLAP's `wasi.wasm` (MIT). Opening files in the bundle (`path_open`) is not
+offered yet — no WCLAP met so far imports it; the bundle is pre-opened (descriptor 3) at the path `init` is given.
+An imported memory is made as the module's binary declares it (limits, shared), read from its bytes
+(`src/memoryImport.ts`) — the JavaScript API does not tell them, and the README leaves a browser host to guess. **Threads** (`wasi:thread-spawn`): not
 offered — a plugin that asks for them is refused at load with a sentence (one thread here).
 
 ## What is the caller's

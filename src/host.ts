@@ -15,6 +15,9 @@
  */
 
 import { CLAP_EVENT, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
+import { utf8Decode, utf8Encode } from './utf8.js';
+import { wasiImports } from './wasi.js';
+import { memoryImportOf, type MemoryImport } from './memoryImport.js';
 
 /** How many of what the plugin told (values, gestures) are kept until told() takes them. */
 const TOLD_KEPT = 1024;
@@ -130,12 +133,33 @@ interface Wclap {
   malloc(n: number): number;
   free(p: number): void;
   entry: number;
+  /** Where the module's own lines (WASI stdout and stderr) go: the host playing it. */
+  log: (severity: number, message: string) => void;
 }
-function wclapOf(module: WebAssembly.Module): Wclap {
-  const x = new WebAssembly.Instance(module, {}).exports as Record<string, unknown>;
+function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, bundle: string): Wclap {
+  // the imports a WCLAP may have (WebCLAP README): WASI preview1, a memory; anything else is refused by name
+  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {};
+  const wasi: string[] = [];
+  let imported: WebAssembly.Memory | null = null;
+  for (const i of WebAssembly.Module.imports(module)) {
+    if (i.module === 'wasi_snapshot_preview1' && i.kind === 'function') wasi.push(i.name);
+    else if (i.kind === 'memory') {
+      const m = memoryImport;
+      if (!m || m.module !== i.module || m.name !== i.name) throw new Error(`the plugin imports a memory (${i.module}.${i.name}) whose limits are read from its bytes: load it from them (ClapHost.load)`);
+      if (m.shared && typeof SharedArrayBuffer === 'undefined') throw new Error('the plugin imports shared memory: it needs SharedArrayBuffer (in a browser, a cross-origin isolated page)');
+      imported = new WebAssembly.Memory({ initial: m.initial, maximum: m.maximum, shared: m.shared } as WebAssembly.MemoryDescriptor);
+      (imports[i.module] ??= {})[i.name] = imported;
+    } else if (i.module === 'wasi' && i.name === 'thread-spawn') throw new Error('the plugin starts threads of its own (wasi thread-spawn): this host plays on one thread');
+    else throw new Error(`the plugin imports ${i.module}.${i.name} (${i.kind}), which this host does not offer (a WCLAP may import WASI and its memory)`);
+  }
+  const w = { log: (_s: number, _m: string) => {} } as Wclap;
+  if (wasi.length) imports.wasi_snapshot_preview1 = wasiImports(wasi, { memory: () => w.memory, bundle, log: (s, m) => w.log(s, m) });
+  const x = new WebAssembly.Instance(module, imports).exports as Record<string, unknown>;
   const tables = Object.values(x).filter((v): v is WebAssembly.Table => v instanceof WebAssembly.Table);
   if (tables.length !== 1) throw new Error(`a WCLAP exports exactly one function table (WebCLAP README); this one exports ${tables.length}`);
-  if (!(x.memory instanceof WebAssembly.Memory)) throw new Error('the module exports no memory');
+  // (imported and exported both: the import counts — README)
+  const memory = imported ?? x.memory;
+  if (!(memory instanceof WebAssembly.Memory)) throw new Error('the module has no memory: neither imported nor exported');
   if (!(x.clap_entry instanceof WebAssembly.Global)) throw new Error('the module exports no clap_entry');
   const entry: unknown = x.clap_entry.value;
   if (typeof entry !== 'number') throw new Error('a wasm64 WCLAP: this host plays wasm32 ones (the WebCLAP README: "you should probably build your WCLAPs as wasm32")');
@@ -161,33 +185,9 @@ function wclapOf(module: WebAssembly.Module): Wclap {
           sizes.delete(p);
         }
       : () => {}; // malloc without free (allowed): what the host took stays taken
+  Object.assign(w, { memory, table: tables[0], malloc: alloc, free: release, entry });
   fn('_initialize')?.();
-  return { memory: x.memory, table: tables[0], malloc: alloc, free: release, entry };
-}
-
-/** UTF-8 by hand: an AudioWorklet's scope has no TextEncoder / TextDecoder, and a host may play there. */
-function utf8Encode(s: string): Uint8Array {
-  const out: number[] = [];
-  for (const ch of s) {
-    const c = ch.codePointAt(0)!;
-    if (c < 0x80) out.push(c);
-    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-  }
-  return Uint8Array.from(out);
-}
-function utf8Decode(b: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < b.length; ) {
-    const x = b[i++];
-    let c = x;
-    if (x >= 0xf0) c = ((x & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63);
-    else if (x >= 0xe0) c = ((x & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63);
-    else if (x >= 0xc0) c = ((x & 31) << 6) | (b[i++] & 63);
-    s += String.fromCodePoint(c);
-  }
-  return s;
+  return w;
 }
 
 export class ClapHost {
@@ -288,6 +288,7 @@ export class ClapHost {
 
   private constructor(x: Wclap, again = false, pluginId?: string) {
     this.x = x;
+    x.log = (severity, message) => this.logs.push({ severity, message });
     const table = x.table;
     const t: any = new WebAssembly.Instance(new WebAssembly.Module(trampolineBytes()), {
       h: {
@@ -478,12 +479,12 @@ export class ClapHost {
 
   /** The plugin in `bytes`, started (not yet activated). */
   static async load(bytes: Uint8Array<ArrayBuffer>, pluginId?: string): Promise<ClapHost> {
-    return ClapHost.of(await WebAssembly.compile(bytes), pluginId);
+    return ClapHost.of(await WebAssembly.compile(bytes), pluginId, memoryImportOf(bytes));
   }
   /** The plugin of a compiled module, started (not yet activated). */
   /** The plugin `pluginId` (by default the factory's first) of a compiled module, started (not yet activated). */
-  static of(module: WebAssembly.Module, pluginId?: string): ClapHost {
-    return new ClapHost(wclapOf(module), false, pluginId);
+  static of(module: WebAssembly.Module, pluginId?: string, memoryImport: MemoryImport | null = null): ClapHost {
+    return new ClapHost(wclapOf(module, memoryImport, ClapHost.BUNDLE), false, pluginId);
   }
   /** A second plugin from the same module instance (its factory asked again) — as a DAW makes two tracks of one
    *  plugin through the wclap-bridge, which keeps one instance per .wclap. */
