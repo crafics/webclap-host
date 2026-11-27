@@ -12,7 +12,8 @@
  * only wasm functions — so a few lines of wasm, written here as bytes, wrap the JavaScript ones.
  */
 
-import { CLAP_EVENT, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
+import { CLAP_EVENT, writeExpression, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
+import { NOTE_EXPRESSION, type NoteExpression } from './notes.js';
 import { utf8Decode, utf8Encode } from './utf8.js';
 import { wasiImports } from './wasi.js';
 import { memoryImportOf, type MemoryImport } from './memoryImport.js';
@@ -34,8 +35,12 @@ const HOST_EXTENSIONS: Record<string, string[]> = {
 };
 
 export type ClapEvent =
-  /** A note (CLAP_EVENT_NOTE_ON / OFF / CHOKE); key and channel -1: every one (events.h). */
-  | { time: number; type: 'on' | 'off' | 'choke'; key: number; velocity?: number; channel?: number }
+  /** A note (CLAP_EVENT_NOTE_ON / OFF / CHOKE, clap_event_note): velocity 0..1; key, channel, port and noteId -1: every
+   *  one (events.h's wildcard; a note on takes none) — channel and port 0, noteId -1 unless given. */
+  | { time: number; type: 'on' | 'off' | 'choke'; key: number; velocity?: number; channel?: number; port?: number; noteId?: number }
+  /** A note expression (clap_event_note_expression; notes.ts NOTE_EXPRESSION), of the notes its address matches — key,
+   *  channel, port and noteId -1 (unless given: every one). */
+  | { time: number; type: 'expression'; expression: NoteExpression; value: number; key?: number; channel?: number; port?: number; noteId?: number }
   | { time: number; type: 'param'; id: number; value: number }
   | { time: number; type: 'midi'; data: [number, number, number] }
   /** Any CLAP event as its bytes (its header included, at most EVENT_SIZE) — what a host that tests the plugin sends. */
@@ -1012,9 +1017,11 @@ export class ClapHost {
     }
     if (e.type === 'param') writeParam(d, at, e.time, e.id, e.value);
     else if (e.type === 'midi') writeMidi(d, at, e.time, 0, e.data);
+    else if (e.type === 'expression')
+      writeExpression(d, at, e.time, { noteId: e.noteId ?? -1, port: e.port ?? -1, channel: e.channel ?? -1, key: e.key ?? -1 }, NOTE_EXPRESSION[e.expression], e.value);
     else {
       const type = e.type === 'on' ? CLAP_EVENT.noteOn : e.type === 'off' ? CLAP_EVENT.noteOff : CLAP_EVENT.choke;
-      writeNote(d, at, e.time, type, { noteId: -1, port: 0, channel: e.channel ?? 0, key: e.key }, e.velocity ?? 0);
+      writeNote(d, at, e.time, type, { noteId: e.noteId ?? -1, port: e.port ?? 0, channel: e.channel ?? 0, key: e.key }, e.velocity ?? 0);
     }
     return at;
   }
