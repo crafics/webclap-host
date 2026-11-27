@@ -13,7 +13,7 @@
  */
 
 import { CLAP_EVENT, writeExpression, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
-import { NOTE_EXPRESSION, type NoteExpression } from './notes.js';
+import { NOTE_EXPRESSION, type NoteExpression, type NotePort } from './notes.js';
 import { utf8Decode, utf8Encode } from './utf8.js';
 import { wasiImports } from './wasi.js';
 import { memoryImportOf, type MemoryImport } from './memoryImport.js';
@@ -235,6 +235,8 @@ export class ClapHost {
   readonly inPorts: number[] = [];
   readonly outPorts: number[] = [];
   readonly notes: boolean;
+  /** Each note input port as it declares itself (clap.note-ports, input side), in its order. */
+  readonly notePorts: NotePort[] = [];
   /** The plugin has a state (clap.state). */
   get hasState(): boolean {
     return !!this.stateExt;
@@ -466,8 +468,17 @@ export class ClapHost {
     this.outPorts = channels(false);
     this.audioIn = this.inPorts[0] ?? 0;
     this.audioOut = this.outPorts[0] ?? 0;
+    // every note input port's dialects (clap.note-ports: clap_note_port_info — id, supported_dialects at 4,
+    // preferred_dialect at 8, name; 268 bytes)
     const notes = this.extension('clap.note-ports');
-    this.notes = !!notes && this.fn(this.u32(notes))(this.plugin, true) > 0;
+    if (notes) {
+      const n = this.fn(this.u32(notes))(this.plugin, true);
+      const info = this.take(268);
+      for (let i = 0; i < n; i++)
+        if (this.fn(this.u32(notes + 4))(this.plugin, i, true, info)) this.notePorts.push({ supported: this.u32(info + 4), preferred: this.u32(info + 8) });
+      this.give(info);
+    }
+    this.notes = this.notePorts.length > 0;
     this.paramsExt = this.extension('clap.params');
     this.stateExt = this.extension('clap.state');
     this.page = !!this.extension('clap.gui') && !!this.extension('clap.webview/3');
