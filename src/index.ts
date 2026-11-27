@@ -6,4 +6,5 @@ export { ClapHost, type ClapEvent, type ClapOut, type ClapParam, type ClapTransp
 export { conformance, type ConformanceResult, type ConformanceStatus } from './conformance.js';
 export { untar, gunzip, bundleOf, type BundleFiles } from './bundle.js';
 export { watchLifecycle } from './lifecycle.js';
+export { memoryImportOf, type MemoryImport } from './memoryImport.js';
 export { fromMidi, toMidi, dialectOf, inDialect, NOTE_EXPRESSION, NOTE_DIALECT, BEND_RANGE, type NoteExpression, type NotePort } from './notes.js';
