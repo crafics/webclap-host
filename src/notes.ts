@@ -10,8 +10,9 @@
  * MIDI → CLAP follows the reference wrapper (free-audio/clap-wrapper, src/detail/auv2/process.cpp, main 2026-11):
  * a note on and off become CLAP notes (a note on of velocity 0 is the off — events.h: in CLAP "a NOTE_ON with a velocity
  * of 0 is valid and should not be interpreted as a NOTE_OFF"); poly pressure becomes the PRESSURE expression of its key,
- * channel pressure and pitch bend the PRESSURE and TUNING expressions of the whole channel (key -1). What CLAP has no
- * event for — control change, program change, the clock, start and stop — stays MIDI (events.h: CLAP_EVENT_MIDI).
+ * channel pressure and pitch bend the PRESSURE and TUNING expressions of the whole channel (key -1); All Notes Off and
+ * All Sound Off the channel's wildcard off and choke. What CLAP has no event for — every other control change, program
+ * change, the clock, start and stop — stays MIDI (events.h: CLAP_EVENT_MIDI).
  *
  * CLAP → MIDI is the way back; where MIDI 1.0 has no message for a CLAP event it says so (an empty list) instead of
  * inventing one: a choke and a wildcard become MIDI's own channel messages (All Sound Off, All Notes Off), a tuning of
@@ -51,6 +52,12 @@ export function fromMidi(data: ArrayLike<number>, time = 0): ClapEvent | null {
       return { time, type: 'expression', expression: 'pressure', key: -1, channel, value: d1 / 127 };
     case 0xe0:
       return { time, type: 'expression', expression: 'tuning', key: -1, channel, value: ((((d2 << 7) | d1) - 8192) / 8192) * BEND_RANGE };
+    // All Notes Off and All Sound Off are notes in CLAP: the channel's wildcard off and choke (events.h, key -1) — the
+    // way back of toMidi's, so a port of CLAP's dialect alone hears a panic
+    case 0xb0:
+      if (d1 === 123) return { time, type: 'off', key: -1, channel, velocity: 0 };
+      if (d1 === 120) return { time, type: 'choke', key: -1, channel };
+      return { time, type: 'midi', data: [status, d1, d2] };
     default:
       return { time, type: 'midi', data: [status, d1, d2] };
   }
@@ -92,10 +99,14 @@ export interface NotePort {
   preferred: number;
 }
 
-/** The dialect a host sends a note port: MIDI where the port takes it — a plugin made of Faust reads its bend and
- *  controllers from MIDI (docs/MIDI-NOTEN-FORMATE-FAKTEN-ZIEL.md NF2) —, else CLAP's; null: neither. */
+/** The dialect a host sends a note port: the one it prefers, where that is CLAP's or MIDI's — a port may name a dialect
+ *  among its supported it does not play (Simple Sine, openDAW Commons: CLAP and MIDI, silent with MIDI; measured
+ *  27.11.) —, else CLAP's ("the preferred way", events.h), else MIDI; null: neither. */
 export function dialectOf(port: NotePort): 'midi' | 'clap' | null {
-  return port.supported & NOTE_DIALECT.midi ? 'midi' : port.supported & NOTE_DIALECT.clap ? 'clap' : null;
+  const preferred = port.preferred & port.supported;
+  if (preferred === NOTE_DIALECT.clap) return 'clap';
+  if (preferred === NOTE_DIALECT.midi) return 'midi';
+  return port.supported & NOTE_DIALECT.clap ? 'clap' : port.supported & NOTE_DIALECT.midi ? 'midi' : null;
 }
 
 /** Events as a port of that dialect takes them — each once, never both ways (events.h): in MIDI every note and
