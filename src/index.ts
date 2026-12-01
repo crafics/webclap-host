@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Mani Weber
  * SPDX-License-Identifier: MIT
  */
-export { ClapHost, type ClapEvent, type ClapOut, type ClapParam, type ClapTransport } from './host.js';
+export { ClapHost, type ClapEvent, type ClapOut, type ClapParam, type ClapPreset, type ClapPresetProvider, type ClapTransport } from './host.js';
 export { conformance, type ConformanceResult, type ConformanceStatus } from './conformance.js';
 export { untar, gunzip, bundleOf, type BundleFiles } from './bundle.js';
 export { watchLifecycle } from './lifecycle.js';
