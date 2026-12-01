@@ -95,9 +95,10 @@ const PLUGIN = { desc: 0, init: 8, destroy: 12, activate: 16, deactivate: 20, st
 const CLAP_VERSION = [1, 2, 10];
 const DESC = { id: 12, name: 16, vendor: 20, url: 24, manual: 28, support: 32, version: 36, description: 40, features: 44 };
 const INFO = { id: 0, flags: 4, name: 12, module: 268, min: 1296, max: 1304, init: 1312, size: 1320 };
-/** Room for each event of a block (the largest, clap_event_transport, is 104 bytes) and how many a block may carry. */
+/** Room for each event (the largest, clap_event_transport, is 104 bytes), and how many the pool has room for at first —
+ *  it grows with a block that brings more: CLAP sets no limit on a block's events (events.h), so neither does this host. */
 const EVENT_SIZE = 112;
-const EVENTS = 1024;
+const EVENTS_AT_FIRST = 1024;
 /** sizeof(clap_event_transport). */
 const TRANSPORT_SIZE = 104;
 
@@ -290,6 +291,8 @@ export class ClapHost {
   private readAt = 0;
   private base = 0;
   private pool = 0;
+  /** How many events the pool has room for now. */
+  private poolRoom = 0;
   private list = 0;
   private transport = 0;
   private proc = 0;
@@ -483,7 +486,8 @@ export class ClapHost {
     this.stateExt = this.extension('clap.state');
     this.page = !!this.extension('clap.gui') && !!this.extension('clap.webview/3');
     // the input events' list and their pool: the plugin's from its start — a host flushes values before it activates
-    this.pool = this.take(EVENT_SIZE * EVENTS);
+    this.poolRoom = EVENTS_AT_FIRST;
+    this.pool = this.take(EVENT_SIZE * this.poolRoom);
     this.list = this.take(12);
     this.view().setUint32(this.list, 0, true);
     this.view().setUint32(this.list + 4, this.base, true);
@@ -600,8 +604,7 @@ export class ClapHost {
   /** One block: `events` (sorted by time) on their samples, `inputs` per input channel; the output channels (copies).
    *  What the plugin told the host meanwhile: `told()`. */
   process(events: ClapEvent[] = [], inputs: Float32Array[] = []): Float32Array[] {
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const f = new Float32Array(this.x.memory.buffer);
     // (an input longer than the block is cut to it: its buffer holds one block)
     this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
@@ -628,8 +631,7 @@ export class ClapHost {
    *  `from` on — a block split where the transport changes; an effect's `inputs` read from the same place (none: silence). */
   render(outputs: Float32Array[], from: number, n: number, events: ClapEvent[] = [], inputs: Float32Array[] = []): void {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     this.view().setUint32(this.proc + 8, n, true);
     if (this.ins.length) {
       const f = new Float32Array(this.x.memory.buffer);
@@ -788,8 +790,7 @@ export class ClapHost {
     status: number; inputs: Float32Array[]; outputs: Float32Array[]; constantMask: bigint;
   } {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const f = new Float32Array(this.x.memory.buffer);
     this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
     const u = new Uint32Array(this.x.memory.buffer);
@@ -831,8 +832,7 @@ export class ClapHost {
   /** Param values set outside processing (params.flush) — what the plugin tells back lands in `told()`. */
   flush(events: ClapEvent[] = []): void {
     this.need(this.paramsExt, 'clap.params');
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a flush`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const call = () => this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
     if (this.active) this.audio(call);
     else call();
@@ -1001,6 +1001,16 @@ export class ClapHost {
   private need(ext: number, id: string): number {
     if (!ext) throw new Error(`the plugin has no ${id}`);
     return ext;
+  }
+  /** The events written into the pool, for the next call — the pool grown first when they need more room (between two
+   *  calls only: the plugin reads the events during a call, never after it). */
+  private inPool(events: ClapEvent[]): number[] {
+    if (events.length > this.poolRoom) {
+      this.give(this.pool);
+      this.poolRoom = Math.max(events.length, this.poolRoom * 2);
+      this.pool = this.take(EVENT_SIZE * this.poolRoom);
+    }
+    return events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
   }
   private take(n: number): number {
     const p = this.x.malloc(n);
