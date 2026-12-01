@@ -28,7 +28,8 @@ host.setTransport(true, 120, 0); // the host's transport: playing, tempo, positi
 ```
 
 What else a host does is there too: notes as CLAP notes or MIDI (`fromMidi`, `toMidi`), note expressions, the
-plugin's state (`saveState`, `loadState`), its latency and tail, values as text (`valueToText`), what the plugin
+plugin's state (`saveState`, `loadState`), its presets (`presets` crawls its `clap.preset-discovery-factory/2` as a
+host's indexer does, `loadPreset` loads one through `clap.preset-load/2`), its latency and tail, values as text (`valueToText`), what the plugin
 tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSize`, `fromPage`: `clap.gui` with the
 webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
 
