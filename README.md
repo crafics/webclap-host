@@ -4,9 +4,53 @@ A host for [WebCLAP](https://github.com/WebCLAP) plugins (WCLAP): it loads any `
 that speaks [CLAP](https://cleveraudio.org) — and plays it, as the CLAP headers and the WebCLAP README describe it.
 No dependencies; it runs in a browser, in an AudioWorklet and in Node.
 
-Being built: taken out of [faustwasm-webclap](https://github.com/crafics/faustwasm-webclap), whose `ClapHost` plays
-only the plugins that package builds. This one is for anyone's plugin, proven against the native clap-validator and
-against plugins from other toolchains.
+**Hear one: [faustwave.io/webclap](https://faustwave.io/webclap)** — a Faust patch made a plugin in the browser
+([faustwasm-webclap](https://github.com/crafics/faustwasm-webclap)) and played right there by this host.
+
+It is for anyone's plugin, not only the ones FaustWave makes: tested against the native clap-validator and against
+plugins from other toolchains (`test/foreign.test.ts`).
+
+## Playing a plugin
+
+```ts
+import { ClapHost } from '@crafics/webclap-host';
+
+const host = await ClapHost.loadBundle(tarGz); // a .wclap.tar.gz; ClapHost.load(bytes) for a bare module
+host.activate(48000, 128); // sample rate, the largest block
+host.startProcessing();
+
+host.params; // its parameters: id, name, min, max, init, stepped, automatable …
+const out = host.process([
+  { time: 0, type: 'on', key: 60, velocity: 0.8 }, // events on their sample in the block
+  { time: 64, type: 'param', id: host.params[0].id, value: 0.5 },
+]); // → the output channels, one block
+host.setTransport(true, 120, 0); // the host's transport: playing, tempo, position in beats
+```
+
+What else a host does is there too: notes as CLAP notes or MIDI (`fromMidi`, `toMidi`), note expressions, the
+plugin's state (`saveState`, `loadState`), its latency and tail, values as text (`valueToText`), what the plugin
+tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSize`, `fromPage`: `clap.gui` with the
+webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
+
+## Checking a plugin
+
+```ts
+import { conformance } from '@crafics/webclap-host';
+
+for (const r of await conformance(moduleBytes)) console.log(r.status, r.test, r.details ?? '');
+```
+
+`conformance` runs a plugin through the checks a CLAP host makes of one — params, state, events, processing, the
+lifecycle — in the spirit of the clap-validator, without a native toolchain; `watchLifecycle` reports every call made
+out of CLAP's order.
+
+## Building
+
+```
+npm install
+npm run build     # → dist/
+npm test
+```
 
 ## Licence
 
