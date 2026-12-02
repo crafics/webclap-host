@@ -1,9 +1,14 @@
 {
-  "name": "@crafics/webclap-host",
+  "name": "@faustwave/webclap-host",
   "version": "0.1.0",
-  "private": true,
   "description": "A host for WebCLAP plugins (WCLAP): any WebAssembly module that exports the CLAP API, loaded and played as the CLAP headers and the WebCLAP README describe it.",
-  "keywords": ["clap", "wclap", "webclap", "wasm", "audio", "plugin", "host"],
+  "keywords": ["clap", "wclap", "webclap", "wasm", "webassembly", "audio", "plugin", "host", "audioworklet"],
+  "homepage": "https://faustwave.io/webclap",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crafics/webclap-host.git"
+  },
+  "bugs": "https://github.com/crafics/webclap-host/issues",
   "author": "Mani Weber",
   "license": "MIT",
   "type": "module",
@@ -15,9 +20,13 @@
     "./package.json": "./package.json"
   },
   "files": ["dist", "src"],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
