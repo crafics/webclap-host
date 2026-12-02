@@ -63,3 +63,22 @@ describe.skipIf(!existsSync(SIGNALSMITH))('conformance on a plugin that imports 
     expect(results.map((r) => [r.test, r.status])).toEqual([['descriptor-consistency', 'passed'], ['process-audio-basic-out-of-place', 'passed']]);
   }, 120_000);
 });
+
+describe.skipIf(!existsSync(GAIN))('a block of many events', () => {
+  // CLAP sets no limit on a block's events (events.h): a host that has room for some passes on more all the same
+  it('3000 param values in one block, and in one flush: each taken, the last one holds', async () => {
+    const h = await ClapHost.load(new Uint8Array(readFileSync(GAIN)));
+    const p = h.params[0];
+    h.activate(48000, 512);
+    h.startProcessing();
+    const at = (i: number) => p.min + ((p.max - p.min) * (i % 1000)) / 1000;
+    const block = Array.from({ length: 3000 }, (_, i) => ({ time: Math.floor(i / 6), type: 'param' as const, id: p.id, value: at(i) }));
+    h.process(block, [new Float32Array(512), new Float32Array(512)]);
+    expect(h.value(p.id)).toBeCloseTo(at(2999));
+    h.stopProcessing();
+    h.deactivate();
+    const flush = Array.from({ length: 3000 }, (_, i) => ({ time: 0, type: 'param' as const, id: p.id, value: at(i + 7) }));
+    h.flush(flush);
+    expect(h.value(p.id)).toBeCloseTo(at(3006));
+  });
+});

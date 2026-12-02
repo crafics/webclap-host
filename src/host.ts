@@ -32,7 +32,27 @@ const HOST_EXTENSIONS: Record<string, string[]> = {
   'clap.note-ports': ['dialects', 'notesRescan'],
   'clap.thread-check': ['isMain', 'isAudio'],
   'clap.gui': ['hints', 'resize', 'show', 'hide', 'closed'],
+  'clap.preset-load/2': ['presetError', 'presetLoaded'],
 };
+
+/** A provider of the module's preset-discovery factory; `sameDescriptor`: the provider carries the descriptor the factory gave. */
+export interface ClapPresetProvider {
+  id: string;
+  name: string;
+  vendor: string;
+  sameDescriptor: boolean;
+}
+/** A preset the module offers (ClapHost.presets): its provider, name, load key (null: the location is the preset), its
+ *  location (kind 0 a file, its absolute path; 1 in the plugin, no path), the plugins it is for, its flags (null: the
+ *  location's). */
+export interface ClapPreset {
+  provider: string;
+  name: string;
+  key: string | null;
+  location: { kind: number; path: string | null };
+  pluginIds: { abi: string; id: string }[];
+  flags: number | null;
+}
 
 export type ClapEvent =
   /** A note (CLAP_EVENT_NOTE_ON / OFF / CHOKE, clap_event_note): velocity 0..1; key, channel, port and noteId -1: every
@@ -87,17 +107,20 @@ export interface ClapParam {
 }
 
 /** The host's functions the plugin calls, by their place in the table after `base`. */
-const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log', 'restart', 'request', 'callback', 'clear', 'dirty', 'latencyChanged', 'tailChanged', 'portsFlag', 'portsRescan', 'dialects', 'notesRescan', 'isMain', 'isAudio', 'hints', 'resize', 'show', 'hide', 'closed'];
+const TRAMPOLINES = ['size', 'get', 'write', 'read', 'push', 'ext', 'send', 'flush', 'rescan', 'log', 'restart', 'request', 'callback', 'clear', 'dirty', 'latencyChanged', 'tailChanged', 'portsFlag', 'portsRescan', 'dialects', 'notesRescan', 'isMain', 'isAudio', 'hints', 'resize', 'show', 'hide', 'closed', 'idxFiletype', 'idxLocation', 'idxSoundpack', 'idxExt', 'recError', 'recBegin', 'recPluginId', 'recSoundpack', 'recFlags', 'recCreator', 'recDescription', 'recTimestamps', 'recFeature', 'recExtra', 'presetError', 'presetLoaded'];
 
 // the C structs on wasm32, their offsets
 const PLUGIN = { desc: 0, init: 8, destroy: 12, activate: 16, deactivate: 20, start: 24, stop: 28, reset: 32, process: 36, extension: 40, mainThread: 44 };
 /** The CLAP version this host is written against (version.h at 1.2.10): clap_host.clap_version. */
 const CLAP_VERSION = [1, 2, 10];
+/** A preset location's kind (preset-discovery.h). */
+const LOCATION = { file: 0, plugin: 1 };
 const DESC = { id: 12, name: 16, vendor: 20, url: 24, manual: 28, support: 32, version: 36, description: 40, features: 44 };
 const INFO = { id: 0, flags: 4, name: 12, module: 268, min: 1296, max: 1304, init: 1312, size: 1320 };
-/** Room for each event of a block (the largest, clap_event_transport, is 104 bytes) and how many a block may carry. */
+/** Room for each event (the largest, clap_event_transport, is 104 bytes), and how many the pool has room for at first —
+ *  it grows with a block that brings more: CLAP sets no limit on a block's events (events.h), so neither does this host. */
 const EVENT_SIZE = 112;
-const EVENTS = 1024;
+const EVENTS_AT_FIRST = 1024;
 /** sizeof(clap_event_transport). */
 const TRANSPORT_SIZE = 104;
 
@@ -112,15 +135,16 @@ function trampolineBytes(): Uint8Array<ArrayBuffer> {
   const uleb = (n: number): number[] => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...uleb(n >>> 7)]);
   const section = (id: number, body: number[]) => [id, ...uleb(body.length), ...body];
   const names = TRAMPOLINES;
-  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6, 4, 4, 4, 6, 4, 4, 4, 1, 5, 0, 5, 0, 0, 4, 3, 0, 0, 5];
-  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3, 1, 1, 1, 3, 1, 1, 1, 2, 2, 1, 2, 1, 1, 1, 3, 1, 1, 2];
+  // (then the preset discovery's: the indexer's four, the metadata receiver's ten, clap.preset-load's two)
+  const types = [0, 1, 2, 2, 1, 1, 3, 4, 5, 6, 4, 4, 4, 6, 4, 4, 4, 1, 5, 0, 5, 0, 0, 4, 3, 0, 0, 5, 1, 1, 1, 1, 6, 3, 5, 5, 5, 5, 5, 7, 5, 6, 9, 8];
+  const params = [1, 2, 3, 3, 2, 2, 3, 1, 2, 3, 1, 1, 1, 3, 1, 1, 1, 2, 2, 1, 2, 1, 1, 1, 3, 1, 1, 2, 2, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2, 3, 2, 3, 6, 4];
   const bodies = names.map((_, i) => {
     const b = [0, ...Array.from({ length: params[i] }, (_, k) => [0x20, k]).flat(), 0x10, i, 0x0b];
     return [b.length, ...b];
   });
   return new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    ...section(1, [7, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7e, 1, 0x7e, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 0, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 0]),
+    ...section(1, [10, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7e, 1, 0x7e, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 0, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 0, 0x60, 3, 0x7f, 0x7e, 0x7e, 0, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 0, 0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0]),
     ...section(2, [names.length, ...names.flatMap((n, i) => [...str('h'), ...str(n), 0x00, types[i]])]),
     ...section(3, [names.length, ...types]),
     ...section(7, [names.length, ...names.flatMap((n, i) => [...str(n), 0x00, names.length + i])]),
@@ -207,12 +231,15 @@ export class ClapHost {
   static URL = 'https://github.com/crafics/webclap-host';
   static VERSION = '0.1.0';
   /** What the plugin told through the host extensions (ext/*.h): state dirty (state.h mark_dirty), latency and tail
-   *  changed, its ports and note ports to be read again, its window's resize hints, the size it asked for (refused:
-   *  this host has no window), its window closed. */
+   *  changed, its ports and note ports to be read again, its window's resize hints, the size it asked for last (taken
+   *  when `onResize` takes it), its window closed. */
   get toldHost(): Readonly<typeof this.told_> {
     return this.told_;
   }
-  private told_ = { stateDirty: 0, latencyChanged: 0, tailChanged: 0, portsRescan: 0, notesRescan: 0, resizeHints: 0, resizeAsked: null as { width: number; height: number } | null, guiClosed: 0 };
+  /** The plugin asks for a size of its page (gui.h request_resize: its width and height, at least its smallest): true —
+   *  the window that shows the page is that size now; false or none — refused (a host without a window). */
+  onResize: ((width: number, height: number) => boolean) | null = null;
+  private told_ = { stateDirty: 0, latencyChanged: 0, tailChanged: 0, portsRescan: 0, notesRescan: 0, resizeHints: 0, resizeAsked: null as { width: number; height: number } | null, guiClosed: 0, presetsLoaded: 0, presetErrors: [] as string[] };
   /** How often the plugin asked to be restarted (clap_host.request_restart): deactivated and activated again — the
    *  caller's to do, between blocks. */
   restartAsked = 0;
@@ -290,6 +317,8 @@ export class ClapHost {
   private readAt = 0;
   private base = 0;
   private pool = 0;
+  /** How many events the pool has room for now. */
+  private poolRoom = 0;
   private list = 0;
   private transport = 0;
   private proc = 0;
@@ -377,11 +406,66 @@ export class ClapHost {
         hints: () => void this.told_.resizeHints++,
         resize: (_h: number, w: number, hh: number) => {
           this.told_.resizeAsked = { width: w, height: hh };
-          return 0;
+          return this.onResize?.(w, hh) ? 1 : 0;
         },
         show: () => 0,
         hide: () => 0,
         closed: () => void this.told_.guiClosed++,
+        // the preset discovery's indexer (declared while a provider initialises, and only then) and metadata receiver
+        idxFiletype: () => this.declared('declare_filetype'),
+        idxSoundpack: () => this.declared('declare_soundpack'),
+        idxLocation: (_i: number, loc: number) => {
+          if (!this.declared('declare_location')) return 0;
+          const d = this.view();
+          const [flags, name, kind, at] = [0, 4, 8, 12].map((o) => d.getUint32(loc + o, true));
+          const path = at ? this.cstr(at) : null;
+          if (kind === LOCATION.file && path === null) this.crawl!.errors.push('The location may not be a null pointer with CLAP_PRESET_DISCOVERY_LOCATION_FILE.');
+          else if (kind === LOCATION.file && !path!.startsWith('/')) this.crawl!.errors.push(`'${path}' should be an absolute path, i.e. '/${path}'.`);
+          else if (kind === LOCATION.plugin && path !== null) this.crawl!.errors.push('The location must be a null pointer with CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN.');
+          else if (kind !== LOCATION.file && kind !== LOCATION.plugin) this.crawl!.errors.push(`Unknown location kind ${kind}.`);
+          else this.crawl!.locations.push({ flags, name: name ? this.cstr(name) : '', kind, path });
+          return 1;
+        },
+        idxExt: () => 0,
+        recError: (_r: number, os: number, msg: number) => {
+          this.crawl?.errors.push(`Load error occurred: OS error code ${os} with the following error message: ${msg ? this.cstr(msg) : ''}`);
+        },
+        recBegin: (_r: number, name: number, key: number) => {
+          const c = this.crawl;
+          if (!c?.at) return (c?.errors.push("'begin_preset()' outside 'get_metadata()'."), 0);
+          const nameText = name ? this.cstr(name) : null;
+          const keyText = key ? this.cstr(key) : null;
+          if (c.single) return (c.errors.push("Calling 'begin_preset()' a second time for a non-container (no load key) preset file is not allowed"), 0);
+          if (c.keyed && keyText === null) return (c.errors.push("'begin_preset()' was called with a load key for the first time, and without a load key the second time. This is invalid behavior"), 0);
+          if (nameText === null && keyText !== null) return (c.errors.push('Container presets must specify a preset name'), 0);
+          this.presetDone();
+          c.current = { provider: c.provider, name: nameText ?? (c.at.path ?? '').replace(/^.*\//, ''), key: keyText, location: { kind: c.at.kind, path: c.at.path }, pluginIds: [], flags: null };
+          if (keyText === null) c.single = true;
+          else c.keyed = true;
+          return 1;
+        },
+        recPluginId: (_r: number, id: number) => {
+          const p = this.presetOpen('add_plugin_id');
+          if (!p) return;
+          const abi = this.cstr(this.u32(id));
+          if (abi !== 'clap' && abi.trim().toLowerCase() === 'clap') this.crawl!.errors.push(`'${abi}' was provided as an ABI argument. This is probably a typo. The expected value is 'clap' in all lowercase.`);
+          else p.pluginIds.push({ abi, id: this.cstr(this.u32(id + 4)) });
+        },
+        recFlags: (_r: number, flags: number) => {
+          const p = this.presetOpen('set_flags');
+          if (p) p.flags = flags;
+        },
+        recSoundpack: () => void this.presetOpen('set_soundpack_id'),
+        recCreator: () => void this.presetOpen('add_creator'),
+        recDescription: () => void this.presetOpen('set_description'),
+        recTimestamps: () => void this.presetOpen('set_timestamps'),
+        recFeature: () => void this.presetOpen('add_feature'),
+        recExtra: () => void this.presetOpen('add_extra_info'),
+        // clap.preset-load (the host's): what became of a preset the plugin was asked to load
+        presetError: (_h: number, _kind: number, _loc: number, _key: number, os: number, msg: number) => {
+          this.told_.presetErrors.push(`OS error code ${os}: ${msg ? this.cstr(msg) : ''}`);
+        },
+        presetLoaded: () => void this.told_.presetsLoaded++,
       },
     }).exports;
     this.base = table.length;
@@ -483,7 +567,8 @@ export class ClapHost {
     this.stateExt = this.extension('clap.state');
     this.page = !!this.extension('clap.gui') && !!this.extension('clap.webview/3');
     // the input events' list and their pool: the plugin's from its start — a host flushes values before it activates
-    this.pool = this.take(EVENT_SIZE * EVENTS);
+    this.poolRoom = EVENTS_AT_FIRST;
+    this.pool = this.take(EVENT_SIZE * this.poolRoom);
     this.list = this.take(12);
     this.view().setUint32(this.list, 0, true);
     this.view().setUint32(this.list + 4, this.base, true);
@@ -600,8 +685,7 @@ export class ClapHost {
   /** One block: `events` (sorted by time) on their samples, `inputs` per input channel; the output channels (copies).
    *  What the plugin told the host meanwhile: `told()`. */
   process(events: ClapEvent[] = [], inputs: Float32Array[] = []): Float32Array[] {
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const f = new Float32Array(this.x.memory.buffer);
     // (an input longer than the block is cut to it: its buffer holds one block)
     this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
@@ -628,8 +712,7 @@ export class ClapHost {
    *  `from` on — a block split where the transport changes; an effect's `inputs` read from the same place (none: silence). */
   render(outputs: Float32Array[], from: number, n: number, events: ClapEvent[] = [], inputs: Float32Array[] = []): void {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     this.view().setUint32(this.proc + 8, n, true);
     if (this.ins.length) {
       const f = new Float32Array(this.x.memory.buffer);
@@ -754,6 +837,10 @@ export class ClapHost {
       support_url: text(DESC.support), version: text(DESC.version), description: text(DESC.description), features,
     };
   }
+  /** Whether the plugin offers this extension (clap_plugin.get_extension not null). */
+  hasExtension(id: string): boolean {
+    return this.extension(id) !== 0;
+  }
   /** Whether the entry gives a factory for this id (clap_plugin_entry.get_factory not null). */
   hasFactory(id: string): boolean {
     const name = this.text(id);
@@ -788,8 +875,7 @@ export class ClapHost {
     status: number; inputs: Float32Array[]; outputs: Float32Array[]; constantMask: bigint;
   } {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a block`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const f = new Float32Array(this.x.memory.buffer);
     this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
     const u = new Uint32Array(this.x.memory.buffer);
@@ -831,8 +917,7 @@ export class ClapHost {
   /** Param values set outside processing (params.flush) — what the plugin tells back lands in `told()`. */
   flush(events: ClapEvent[] = []): void {
     this.need(this.paramsExt, 'clap.params');
-    if (events.length > EVENTS) throw new Error(`at most ${EVENTS} events a flush`);
-    this.events = events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
+    this.events = this.inPool(events);
     const call = () => this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
     if (this.active) this.audio(call);
     else call();
@@ -937,6 +1022,127 @@ export class ClapHost {
     if (!ok) throw new Error('no size');
     return size;
   }
+  /** The presets the module offers (factory/preset-discovery.h), found as a host finds them: each provider of its
+   *  preset-discovery factory made with this host's indexer and initialised (its locations declared then, and only then),
+   *  each location crawled (get_metadata). Each preset: its provider, name, load key (a container's; null: the location
+   *  is the preset), location, the plugins it is for, its flags. Null: no such factory. What clap-validator's preset
+   *  tests fail on (preset_discovery.rs, indexer.rs, metadata_receiver.rs, provider.rs) is thrown, all of it; whether a
+   *  provider carries the factory's descriptor is told (`sameDescriptor`). */
+  presets(): { providers: ClapPresetProvider[]; presets: ClapPreset[] } | null {
+    const factory = ['clap.preset-discovery-factory/2', 'clap.preset-discovery-factory/draft-2'].map((id) => {
+      const name = this.text(id);
+      const f = this.fn(this.u32(this.entryAt + 20))(name);
+      this.give(name);
+      return f as number;
+    }).find((f) => f !== 0);
+    if (!factory) return null;
+    const errors: string[] = [];
+    const providers: ClapPresetProvider[] = [];
+    const presets: ClapPreset[] = [];
+    // the indexer (preset-discovery.h clap_preset_discovery_indexer): its version, the host's texts, its four functions
+    const texts = [ClapHost.NAME, ClapHost.VENDOR, ClapHost.URL, ClapHost.VERSION].map((s) => this.text(s));
+    const indexer = this.take(48);
+    const receiver = this.take(44);
+    {
+      const d = this.view();
+      CLAP_VERSION.forEach((v, i) => d.setUint32(indexer + 4 * i, v, true));
+      texts.forEach((p, i) => d.setUint32(indexer + 12 + 4 * i, p, true));
+      d.setUint32(indexer + 28, 0, true);
+      ['idxFiletype', 'idxLocation', 'idxSoundpack', 'idxExt'].forEach((f, i) => d.setUint32(indexer + 32 + 4 * i, this.base + TRAMPOLINES.indexOf(f), true));
+      d.setUint32(receiver, 0, true);
+      ['recError', 'recBegin', 'recPluginId', 'recSoundpack', 'recFlags', 'recCreator', 'recDescription', 'recTimestamps', 'recFeature', 'recExtra'].forEach((f, i) =>
+        d.setUint32(receiver + 4 + 4 * i, this.base + TRAMPOLINES.indexOf(f), true));
+    }
+    const descriptorAt = (p: number) => {
+      const text = (o: number) => (this.u32(p + o) ? this.cstr(this.u32(p + o)) : null);
+      return { id: text(12), name: text(16), vendor: text(20) };
+    };
+    const count = this.fn(this.u32(factory))(factory) as number;
+    for (let k = 0; k < count; k++) {
+      const desc = this.fn(this.u32(factory + 4))(factory, k) as number;
+      if (!desc) {
+        errors.push(`'clap_preset_discovery_factory::get_descriptor()' returned a null pointer for index ${k}.`);
+        continue;
+      }
+      const of = descriptorAt(desc);
+      if (!of.id || !of.name) {
+        errors.push(`The provider descriptor at index ${k} has no ${of.id ? 'name' : 'id'}.`);
+        continue;
+      }
+      const id = this.text(of.id);
+      this.crawl = { provider: of.id, errors, locations: [], init: true, at: null, single: false, keyed: false, current: null, presets };
+      const p = this.fn(this.u32(factory + 8))(factory, indexer, id) as number;
+      this.give(id);
+      if (!p) {
+        errors.push(`'clap_preset_discovery_factory::create()' returned a null pointer for the provider with ID '${of.id}'.`);
+        continue;
+      }
+      const own = this.u32(p) ? descriptorAt(this.u32(p)) : null;
+      if (!own) errors.push("The 'desc' field on the 'clap_preset_provider' struct is a null pointer.");
+      providers.push({ id: of.id, name: of.name, vendor: of.vendor ?? '', sameDescriptor: !!own && own.id === of.id && own.name === of.name && own.vendor === of.vendor });
+      const inited = !!this.fn(this.u32(p + 8))(p);
+      this.crawl.init = false;
+      if (!inited) errors.push(`'clap_preset_discovery_provider::init()' returned false for the provider with ID '${of.id}'.`);
+      else
+        for (const at of this.crawl.locations) {
+          Object.assign(this.crawl, { at, single: false, keyed: false, current: null });
+          const path = at.path === null ? 0 : this.text(at.path);
+          const ok = this.fn(this.u32(p + 16))(p, at.kind, path, receiver);
+          if (path) this.give(path);
+          this.presetDone();
+          if (!ok) errors.push(`The preset provider returned false when fetching metadata for ${at.path ?? '<plugin>'}.`);
+        }
+      this.fn(this.u32(p + 12))(p);
+      this.crawl = null;
+    }
+    for (const p of [indexer, receiver, ...texts]) this.give(p);
+    if (errors.length) throw new Error(errors.join('\n'));
+    return { providers, presets };
+  }
+  /** A preset loaded (clap.preset-load/2 from_location): one `presets()` found — whether the plugin took it; what it
+   *  told the host of it is in `toldHost` (presetsLoaded, presetErrors). */
+  loadPreset(preset: Pick<ClapPreset, 'location' | 'key'>): boolean {
+    const ext = this.need(this.extension('clap.preset-load/2'), 'clap.preset-load/2');
+    const path = preset.location.path === null ? 0 : this.text(preset.location.path);
+    const key = preset.key === null ? 0 : this.text(preset.key);
+    const ok = !!this.fn(this.u32(ext))(this.plugin, preset.location.kind, path, key);
+    if (path) this.give(path);
+    if (key) this.give(key);
+    return ok;
+  }
+  /** A call on the indexer: while the provider initialises — after, an error. */
+  private declared(what: string): number {
+    if (this.crawl?.init) return 1;
+    this.crawl?.errors.push(`Attempt to add to the indexer after the 'clap_preset_discovery_factory::init' call (${what})`);
+    return 0;
+  }
+  /** The preset a receiver call adds to: the one begun — none, an error. */
+  private presetOpen(what: string): ClapPreset | null {
+    if (this.crawl?.current) return this.crawl.current;
+    this.crawl?.errors.push(`No preceding 'begin_preset()' call. This is not valid. (${what})`);
+    return null;
+  }
+  /** The preset begun, finished: kept, when it names a plugin. */
+  private presetDone(): void {
+    const c = this.crawl;
+    if (!c?.current) return;
+    if (!c.current.pluginIds.length) c.errors.push(`The preset '${c.current.name}' was defined without setting a plugin ID.`);
+    else c.presets.push(c.current);
+    c.current = null;
+  }
+  /** A preset crawl under way (presets()). */
+  private crawl: {
+    provider: string;
+    errors: string[];
+    locations: { flags: number; name: string; kind: number; path: string | null }[];
+    init: boolean;
+    at: { kind: number; path: string | null } | null;
+    single: boolean;
+    keyed: boolean;
+    current: ClapPreset | null;
+    presets: ClapPreset[];
+  } | null = null;
+
   /** A message from the page (clap.webview/3 receive): whether the plugin took it. */
   fromPage(bytes: Uint8Array): boolean {
     const ext = this.need(this.extension('clap.webview/3'), 'clap.webview/3');
@@ -1001,6 +1207,16 @@ export class ClapHost {
   private need(ext: number, id: string): number {
     if (!ext) throw new Error(`the plugin has no ${id}`);
     return ext;
+  }
+  /** The events written into the pool, for the next call — the pool grown first when they need more room (between two
+   *  calls only: the plugin reads the events during a call, never after it). */
+  private inPool(events: ClapEvent[]): number[] {
+    if (events.length > this.poolRoom) {
+      this.give(this.pool);
+      this.poolRoom = Math.max(events.length, this.poolRoom * 2);
+      this.pool = this.take(EVENT_SIZE * this.poolRoom);
+    }
+    return events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
   }
   private take(n: number): number {
     const p = this.x.malloc(n);

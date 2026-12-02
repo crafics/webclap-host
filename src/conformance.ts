@@ -12,7 +12,7 @@
  * It plays the module; a WebCLAP has nothing native to check (scan-rtld-now, threads: one thread here).
  */
 import { CLAP_CORE_SPACE, CLAP_EVENT, CLAP_EVENT_IS_LIVE, writeExpression, writeHeader, writeMidi, writeNote, writeParam, writeTransport, type NoteAddress } from './clapEvents.js';
-import { ClapHost, type ClapEvent, type ClapParam, type ClapTransport } from './host.js';
+import { ClapHost, type ClapEvent, type ClapParam, type ClapPreset, type ClapTransport } from './host.js';
 import { memoryImportOf } from './memoryImport.js';
 
 export type ConformanceStatus = 'passed' | 'failed' | 'skipped' | 'warning';
@@ -448,9 +448,39 @@ const TESTS: Record<string, Test> = {
     if (h.creates(fake)) fail(`Creating a plugin instance with a non-existent plugin ID '${fake}' should return a null pointer, but it did not.`);
   },
   'scan-rtld-now': () => skip('This test is only relevant to Unix-like platforms (a native library; a WebCLAP has none)'),
-  'preset-discovery-crawl': (make) => presets(make()),
-  'preset-discovery-descriptor-consistency': (make) => presets(make()),
-  'preset-discovery-load': (make) => presets(make()),
+  'preset-discovery-crawl': (make) => (presetsOf(make()) ? undefined : NO_PRESET_FACTORY),
+  'preset-discovery-descriptor-consistency': (make) => {
+    const found = presetsOf(make());
+    if (!found) return NO_PRESET_FACTORY;
+    const other = found.providers.find((p) => !p.sameDescriptor);
+    if (other)
+      fail(`The 'clap_preset_discovery_provider_descriptor' stored on '${other.id}'s 'clap_preset_discovery_provider' object contains different values than the one returned by the factory.`);
+  },
+  'preset-discovery-load': (make) => {
+    const h = make();
+    const found = presetsOf(h);
+    if (!found) return NO_PRESET_FACTORY;
+    // (the presets of each CLAP plugin id, loaded into one instance of it, a block processed after each)
+    const byPlugin = new Map<string, ClapPreset[]>();
+    for (const p of found.presets) for (const { abi, id } of p.pluginIds) if (abi === 'clap') byPlugin.set(id, [...(byPlugin.get(id) ?? []), p]);
+    for (const [id, presets] of byPlugin) {
+      const plugin = h.another(id);
+      if (!plugin.hasExtension('clap.preset-load/2')) return skip(`'${id}' does not implement the 'preset-load' extension.`);
+      for (const p of presets) {
+        const errorsBefore = plugin.toldHost.presetErrors.length;
+        const ok = plugin.loadPreset(p);
+        const told = plugin.toldHost.presetErrors.slice(errorsBefore);
+        if (told.length) fail(`An error occurred while loading the preset '${p.name}' for plugin '${id}': ${told.join('; ')}`);
+        if (!ok) fail(`Could not load the preset '${p.name}' for plugin '${id}'`);
+        plugin.activate(44100, 512);
+        plugin.startProcessing();
+        plugin.process([]);
+        plugin.stopProcessing();
+        plugin.deactivate();
+      }
+      plugin.destroy();
+    }
+  },
   // -- descriptor
   'descriptor-consistency': (make) => {
     const h = make();
@@ -837,12 +867,17 @@ const TESTS: Record<string, Test> = {
   },
 };
 
-/** The preset tests: a plugin without a preset-discovery factory skips them; one with fails them here — carried over they
- *  are not (the validator's preset_discovery.rs was not read). */
-function presets(h: ClapHost) {
-  if (!['clap.preset-discovery-factory/2', 'clap.preset-discovery-factory/draft-2'].some((id) => h.hasFactory(id)))
-    return skip('The plugin does not support the preset discovery factory.');
-  fail("The plugin has a preset discovery factory - the validator's preset tests are not carried over here: run clap-validator.");
+/** The preset tests (the validator's tests/plugin_library/preset_discovery.rs): a module without a preset-discovery
+ *  factory skips them. */
+const NO_PRESET_FACTORY = skip("The plugin does not implement the 'clap.preset-discovery-factory/2' factory.");
+/** Its presets crawled (ClapHost.presets: what the validator's indexer and metadata receiver refuse, refused) — null: no
+ *  factory. */
+function presetsOf(h: ClapHost) {
+  try {
+    return h.presets();
+  } catch (e) {
+    return fail(`Error occurred while crawling presets: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 function noteTest(make: Make, r: Rng, inconsistent: boolean, wildcard: boolean) {
   const h = make();
