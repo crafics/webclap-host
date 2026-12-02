@@ -231,11 +231,14 @@ export class ClapHost {
   static URL = 'https://github.com/crafics/webclap-host';
   static VERSION = '0.1.0';
   /** What the plugin told through the host extensions (ext/*.h): state dirty (state.h mark_dirty), latency and tail
-   *  changed, its ports and note ports to be read again, its window's resize hints, the size it asked for (refused:
-   *  this host has no window), its window closed. */
+   *  changed, its ports and note ports to be read again, its window's resize hints, the size it asked for last (taken
+   *  when `onResize` takes it), its window closed. */
   get toldHost(): Readonly<typeof this.told_> {
     return this.told_;
   }
+  /** The plugin asks for a size of its page (gui.h request_resize: its width and height, at least its smallest): true —
+   *  the window that shows the page is that size now; false or none — refused (a host without a window). */
+  onResize: ((width: number, height: number) => boolean) | null = null;
   private told_ = { stateDirty: 0, latencyChanged: 0, tailChanged: 0, portsRescan: 0, notesRescan: 0, resizeHints: 0, resizeAsked: null as { width: number; height: number } | null, guiClosed: 0, presetsLoaded: 0, presetErrors: [] as string[] };
   /** How often the plugin asked to be restarted (clap_host.request_restart): deactivated and activated again — the
    *  caller's to do, between blocks. */
@@ -403,7 +406,7 @@ export class ClapHost {
         hints: () => void this.told_.resizeHints++,
         resize: (_h: number, w: number, hh: number) => {
           this.told_.resizeAsked = { width: w, height: hh };
-          return 0;
+          return this.onResize?.(w, hh) ? 1 : 0;
         },
         show: () => 0,
         hide: () => 0,
