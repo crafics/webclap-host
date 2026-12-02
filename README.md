@@ -10,10 +10,16 @@ No dependencies; it runs in a browser, in an AudioWorklet and in Node.
 It is for anyone's plugin, not only the ones FaustWave makes: tested against the native clap-validator and against
 plugins from other toolchains (`test/foreign.test.ts`).
 
+## Install
+
+```
+npm install @faustwave/webclap-host
+```
+
 ## Playing a plugin
 
 ```ts
-import { ClapHost } from '@crafics/webclap-host';
+import { ClapHost } from '@faustwave/webclap-host';
 
 const host = await ClapHost.loadBundle(tarGz); // a .wclap.tar.gz; ClapHost.load(bytes) for a bare module
 host.activate(48000, 128); // sample rate, the largest block
@@ -36,7 +42,7 @@ webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading ru
 ## Checking a plugin
 
 ```ts
-import { conformance } from '@crafics/webclap-host';
+import { conformance } from '@faustwave/webclap-host';
 
 for (const r of await conformance(moduleBytes)) console.log(r.status, r.test, r.details ?? '');
 ```

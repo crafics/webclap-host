@@ -1,4 +1,4 @@
-// N0 (docs/MIDI-NOTEN-FORMATE-FAKTEN-ZIEL.md): notes between MIDI 1.0 and CLAP's note model, row by row as the
+// Notes between MIDI 1.0 and CLAP's note model, row by row as the
 // reference wrapper translates them (free-audio/clap-wrapper src/detail/auv2/process.cpp), and the way back.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -85,8 +85,7 @@ describe('a note port\'s dialect (note-ports.h; NF2)', () => {
   });
 });
 
-// the measured silence of Q8 (docs/AUDIO-WCLAP-FREMD-FAKTEN-ZIEL.md §2): a plugin of CLAP's dialect alone hears the
-// IDE's MIDI only translated
+// a plugin of CLAP's note dialect alone hears MIDI only translated (measured: untranslated, it stays silent)
 describe('a plugin of CLAP\'s note dialect alone (clack polysynth, MIT/Apache)', () => {
   const play = (events: Parameters<ClapHost['process']>[0]) => {
     const h = ClapHost.of(new WebAssembly.Module(readFileSync(path.join(import.meta.dirname, 'plugins/clack/clack_plugin_polysynth.wasm'))));

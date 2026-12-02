@@ -1,14 +1,13 @@
-// T5 (docs/AUDIO-WEBCLAP-REFACTOR-FAKTEN-ZIEL.md): WCLAPs from other toolchains through the host of this package — what
-// the WebCLAP README ("Technical description") and CLAP's plugin lifecycle (plugin.h) ask of a host, measured on plugins
-// that are not ours. The plugins are not in this repository (they move in with their licences when the host is its own
-// package, webclap-host): FW_WCLAP_CORPUS names their folder, by default Projects/faustwave/tools-extern beside the IDE;
-// without it the test is skipped.
+// WCLAPs from other toolchains through this host — what the WebCLAP README ("Technical description") and CLAP's plugin
+// lifecycle (plugin.h) ask of a host, measured on plugins that are not ours. The ones whose licence allows it are kept in
+// test/plugins (each with its licence); the others are read from a folder of your own, FW_WCLAP_CORPUS — without it
+// those are skipped.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ClapHost } from '../src/host.js';
 
-const CORPUS = process.env.FW_WCLAP_CORPUS ?? path.resolve(import.meta.dirname, '../../../../tools-extern');
+const CORPUS = process.env.FW_WCLAP_CORPUS ?? '';
 /** The plugins kept in this repository, each folder with its licence (test/plugins/README.md). */
 const HERE = path.join(import.meta.dirname, 'plugins');
 
@@ -74,7 +73,7 @@ async function play(file: string, kind: 'instrument' | 'effect', id?: string): P
 
 describe('T5: WCLAPs of other toolchains through this host', () => {
   for (const p of PLUGINS) {
-    it.skipIf(!p.here && !existsSync(CORPUS))(p.name, async () => {
+    it.skipIf(!p.here && !(CORPUS && existsSync(CORPUS)))(p.name, async () => {
       const file = path.join(p.here ? HERE : CORPUS, p.file);
       expect(existsSync(file), `${file} (FW_WCLAP_CORPUS)`).toBe(true);
       expect(await play(file, p.kind, p.id)).toBe(KNOWN[p.name] ?? 'plays');
