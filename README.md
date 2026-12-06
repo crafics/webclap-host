@@ -35,7 +35,7 @@ host.setTransport(true, 120, 0); // the host's transport: playing, tempo, positi
 
 What else a host does is there too: notes as CLAP notes or MIDI (`fromMidi`, `toMidi`), note expressions, the
 plugin's state (`saveState`, `loadState`), its presets (`presets` crawls its `clap.preset-discovery-factory/2` as a
-host's indexer does, `loadPreset` loads one through `clap.preset-load/2`), its latency and tail, its render mode (`setRenderMode`: `clap.render`), values as text (`valueToText`), what the plugin
+host's indexer does — `{ providers, presets }`, each preset with its `name`, `location` and `key`; null: no factory — `loadPreset` loads one through `clap.preset-load/2`), its latency and tail, its render mode (`setRenderMode`: `clap.render`), values as text (`valueToText`), what the plugin
 tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSize`, `fromPage`: `clap.gui` with the
 webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
 
@@ -43,6 +43,34 @@ What it cannot pass on as CLAP asks, it refuses with an error instead of bending
 out of time order (`events.h`: sorted in sample order), an event type or note expression it does not know, a transport
 before `activate`, the value of a param the plugin does not have. An input channel not given, or shorter than the
 block, is silence there.
+
+## In an AudioWorklet
+
+`@faustwave/webclap-host/worklet` is a worklet module that plays one plugin: the processor `webclap-host`. Its first
+input is the plugin's sound in, its first output the plugin's sound out; a block of the worklet is a block of the plugin.
+
+```ts
+import type { WorkletMessage, WorkletReply } from '@faustwave/webclap-host';
+import workletUrl from '@faustwave/webclap-host/worklet?worker&url'; // (Vite; any bundler that gives a worklet's URL)
+
+const ctx = new AudioContext();
+await ctx.audioWorklet.addModule(workletUrl);
+const node = new AudioWorkletNode(ctx, 'webclap-host', { outputChannelCount: [2] });
+node.connect(ctx.destination);
+
+const send = (m: WorkletMessage) => node.port.postMessage(m);
+node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
+  if (e.data.type === 'loaded') send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.8 }] });
+  if (e.data.type === 'failed') console.error(e.data.error);
+};
+send({ type: 'load', module: bytes }); // the module's bytes (bundleOf(tarGz).module) — compiled in the worklet
+send({ type: 'transport', playing: true, bpm: 120 });
+```
+
+`loaded` says its name, notes, channels and page; events land on the next block; a plugin that fails is gone and says
+`failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
+`resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
+(`bundleOf(tarGz).files`) and show that one; how a host frames it is the host's.
 
 ## What a plugin is
 

@@ -1,0 +1,113 @@
+// The worklet as an AudioWorklet runs it: its globals (AudioWorkletProcessor with a port, registerProcessor,
+// sampleRate) made here, the processor driven block by block as the audio thread drives it, its port a MessageChannel's.
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { WorkletMessage, WorkletReply } from '../src/workletMessages.js';
+
+const PLUGINS = path.join(import.meta.dirname, 'plugins/clack');
+const SYNTH = path.join(PLUGINS, 'clack_plugin_polysynth.wasm');
+const GAIN = path.join(PLUGINS, 'clack_plugin_gain.wasm');
+
+type Processor = { port: MessagePort; process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
+let Ctor: new () => Processor;
+let name = '';
+
+beforeAll(async () => {
+  const g = globalThis as Record<string, unknown>;
+  g.sampleRate = 48000;
+  g.AudioWorkletProcessor = class {
+    port: MessagePort;
+    constructor() {
+      const { port1, port2 } = new MessageChannel();
+      this.port = port1;
+      (this as unknown as { main: MessagePort }).main = port2;
+    }
+  };
+  g.registerProcessor = (n: string, c: new () => Processor) => {
+    name = n;
+    Ctor = c;
+  };
+  await import('../src/worklet.js');
+});
+
+/** A processor and its main thread's side: what it says, collected; a message sent; blocks played. */
+function made() {
+  const p = new Ctor();
+  const main = (p as unknown as { main: MessagePort }).main;
+  const heard: WorkletReply[] = [];
+  main.onmessage = (e: MessageEvent<WorkletReply>) => heard.push(e.data);
+  const next = async (type: WorkletReply['type']) => {
+    for (let i = 0; i < 200 && !heard.some((m) => m.type === type); i++) await new Promise((r) => setTimeout(r, 5));
+    return heard.find((m) => m.type === type)!;
+  };
+  const send = (m: WorkletMessage) => main.postMessage(m);
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  const blocks = (n: number, input: Float32Array[] = []) => {
+    const out: Float32Array[] = [];
+    for (let i = 0; i < n; i++) {
+      const o = [new Float32Array(128), new Float32Array(128)];
+      p.process([input], [o]);
+      // (a mono plugin's one channel on both outputs)
+      if (o[0].some((v, j) => v !== o[1][j])) throw new Error('the outputs differ');
+      out.push(o[0]);
+    }
+    return out;
+  };
+  return { send, next, settle, blocks, heard, close: () => main.close() };
+}
+const peak = (bs: Float32Array[]) => Math.max(...bs.map((b) => Math.max(...b.map(Math.abs))));
+
+describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugin in an AudioWorklet', () => {
+  it("registers the processor 'webclap-host'", () => {
+    expect(name).toBe('webclap-host');
+  });
+
+  it('a mono synth loaded says itself, sounds on both outputs on a note from the main thread, and stops on stop', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    expect(await w.next('loaded')).toMatchObject({ type: 'loaded', notes: true, audioIn: 0, audioOut: 1 });
+    expect(peak(w.blocks(4))).toBe(0);
+    w.send({ type: 'events', events: [{ time: 500, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    w.send({ type: 'stop' });
+    await w.settle();
+    expect(peak(w.blocks(2))).toBe(0);
+    w.close();
+  });
+
+  it('an effect plays its input through; a mono source feeds every channel it takes', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)) });
+    expect(await w.next('loaded')).toMatchObject({ notes: false, audioIn: 2, audioOut: 2 });
+    const tone = new Float32Array(128).map((_, i) => 0.5 * Math.sin(i / 5));
+    const [o] = w.blocks(1, [tone]);
+    expect(peak([o])).toBeGreaterThan(0.1);
+    w.close();
+  });
+
+  it('a module that is no plugin: failed, said; the worklet plays silence', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
+    expect((await w.next('failed')) as { error: string }).toMatchObject({ type: 'failed', error: expect.any(String) });
+    expect(peak(w.blocks(1))).toBe(0);
+    w.close();
+  });
+
+  it('a plugin that fails while playing is gone, said once; the worklet goes on', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    w.send({ type: 'events', events: [{ time: 0, type: 'bogus' } as never] });
+    await w.settle();
+    w.blocks(3);
+    await w.settle();
+    expect(w.heard.filter((m) => m.type === 'failed')).toEqual([{ type: 'failed', error: 'an event of type bogus' }]);
+    // (gone: a note now is not played)
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+});
