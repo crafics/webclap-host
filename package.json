@@ -1,6 +1,6 @@
 {
   "name": "@faustwave/webclap-host",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "A host for WebCLAP plugins (WCLAP): any WebAssembly module that exports the CLAP API, loaded and played as the CLAP headers and the WebCLAP README describe it.",
   "keywords": ["clap", "wclap", "webclap", "wasm", "webassembly", "audio", "plugin", "host", "audioworklet"],
   "homepage": "https://faustwave.io/webclap",
