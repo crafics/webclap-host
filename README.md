@@ -35,9 +35,39 @@ host.setTransport(true, 120, 0); // the host's transport: playing, tempo, positi
 
 What else a host does is there too: notes as CLAP notes or MIDI (`fromMidi`, `toMidi`), note expressions, the
 plugin's state (`saveState`, `loadState`), its presets (`presets` crawls its `clap.preset-discovery-factory/2` as a
-host's indexer does, `loadPreset` loads one through `clap.preset-load/2`), its latency and tail, values as text (`valueToText`), what the plugin
+host's indexer does, `loadPreset` loads one through `clap.preset-load/2`), its latency and tail, its render mode (`setRenderMode`: `clap.render`), values as text (`valueToText`), what the plugin
 tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSize`, `fromPage`: `clap.gui` with the
 webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
+
+## What a plugin is
+
+```ts
+const info = host.info(); // what clap-info says of it, as its JSON: descriptor, extensions['clap.params']['param-info'] …
+```
+
+The same keys and values as [clap-info](https://github.com/free-audio/clap-info)'s JSON of one plugin (`plugins[i]`):
+each param with its id (`0x…`), module, name, `values` (min, max, default, current) and flags by clap-info's names;
+the audio and note ports; latency, tail, gui, state, note names; whether it implements each other extension.
+
+## Playing it offline
+
+```ts
+import { renderOffline } from '@faustwave/webclap-host';
+
+const [left, right] = renderOffline(host, {
+  sampleRate: 48000,
+  frames: 4 * 48000,
+  bpm: 140, // the transport plays (none: it stands)
+  events: [
+    { time: 0, type: 'param', id: 3, value: 180 },
+    { time: 0, type: 'on', key: 36, velocity: 0.9 },
+    { time: 24000, type: 'off', key: 36 }, // each event's time: its frame from the start
+  ],
+});
+```
+
+Block after block as a host plays it, each event on its frame — at one frame in the order given. The plugin is told
+`clap.render` `CLAP_RENDER_OFFLINE` where it has it. An event outside the render is an error.
 
 ## Checking a plugin
 

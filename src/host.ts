@@ -104,6 +104,25 @@ export interface ClapParam {
   hidden: boolean;
   /** The groups it lies in (`a/b`). */
   module: string;
+  /** clap_param_info.flags, whole (CLAP_PARAM_*): the ones above and the rest — periodic, bypass, per note, modulatable. */
+  flags: number;
+}
+
+/** What clap-info writes of one plugin (its JSON's `plugins[i]`; github.com/free-audio/clap-info @04c932f5,
+ *  main.cpp, info-params.cpp, info-ports.cpp, info-other-extensions.cpp): the same keys, the same values. */
+export interface ClapInfo {
+  descriptor: { name: string; version?: string; id: string; vendor?: string; description?: string; features?: string[] };
+  'plugin-index': number;
+  /** By extension id (CLAP_EXT_*): each `implemented`, and what clap-info reads of the ones it reads. */
+  extensions: Record<string, { implemented: boolean; [key: string]: unknown }>;
+}
+/** One param as clap-info writes it: its id in hex (`0x…`), its flags by clap-info's names. */
+export interface ClapInfoParam {
+  id: string;
+  module: string;
+  name: string;
+  values: { min: number; max: number; default: number; current: number };
+  flags?: string[];
 }
 
 /** The host's functions the plugin calls, by their place in the table after `base`. */
@@ -117,6 +136,33 @@ const CLAP_VERSION = [1, 2, 10];
 const LOCATION = { file: 0, plugin: 1 };
 const DESC = { id: 12, name: 16, vendor: 20, url: 24, manual: 28, support: 32, version: 36, description: 40, features: 44 };
 const INFO = { id: 0, flags: 4, name: 12, module: 268, min: 1296, max: 1304, init: 1312, size: 1320 };
+/** The flags clap-info names, by its names (info-params.cpp, info-ports.cpp) — CLAP_PARAM_IS_ENUM is not among them. */
+const PARAM_FLAGS: [number, string][] = [
+  [1 << 0, 'stepped'], [1 << 1, 'periodic'], [1 << 2, 'hidden'], [1 << 3, 'readonly'], [1 << 4, 'bypass'],
+  [1 << 5, 'auto'], [1 << 6, 'auto-noteid'], [1 << 7, 'auto-key'], [1 << 8, 'auto-channel'], [1 << 9, 'auto-port'],
+  [1 << 10, 'mod'], [1 << 11, 'mod-noteid'], [1 << 12, 'mod-key'], [1 << 13, 'mod-channel'], [1 << 14, 'mod-port'],
+  [1 << 15, 'requires-process'],
+];
+const AUDIO_PORT_FLAGS: [number, string][] = [
+  [1, 'CLAP_AUDIO_PORT_IS_MAIN'], [2, 'CLAP_AUDIO_PORT_SUPPORTS_64BITS'], [4, 'CLAP_AUDIO_PORT_PREFERS_64BITS'], [8, 'CLAP_AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE'],
+];
+const NOTE_DIALECTS: [number, string][] = [
+  [1, 'CLAP_NOTE_DIALECT_CLAP'], [2, 'CLAP_NOTE_DIALECT_MIDI'], [4, 'CLAP_NOTE_DIALECT_MIDI_MPE'], [8, 'CLAP_NOTE_DIALECT_MIDI2'],
+];
+/** CLAP's window APIs (gui.h, CLAP_WINDOW_API_*): clap-info's four and webview. */
+const WINDOW_APIS = ['cocoa', 'win32', 'x11', 'wayland', 'webview'];
+/** The extensions clap-info tells only whether a plugin implements (main.cpp: CLAP 1.2.0's list), by their ids at
+ *  CLAP 1.2.11. */
+const IMPLEMENTED_ONLY = [
+  'clap.ambisonic/3', 'clap.ambisonic.draft/3', 'clap.audio-ports-activation/2', 'clap.audio-ports-activation/draft-2',
+  'clap.audio-ports-config-info/1', 'clap.audio-ports-config-info/draft-0', 'clap.configurable-audio-ports/1',
+  'clap.configurable-audio-ports.draft1', 'clap.context-menu/1', 'clap.context-menu.draft/0', 'clap.event-registry',
+  'clap.extensible-audio-ports/1', 'clap.log', 'clap.param-indication/4', 'clap.param-indication.draft/4',
+  'clap.posix-fd-support', 'clap.preset-load/2', 'clap.preset-load.draft/2', 'clap.remote-controls/2',
+  'clap.remote-controls.draft/2', 'clap.render', 'clap.resource-directory/1', 'clap.state-context/2', 'clap.surround/4',
+  'clap.surround.draft/4', 'clap.thread-check', 'clap.thread-pool', 'clap.timer-support', 'clap.track-info/1',
+  'clap.track-info.draft/1', 'clap.transport-control/1', 'clap.triggers/1', 'clap.tuning/2', 'clap.voice-info',
+];
 /** Room for each event (the largest, clap_event_transport, is 104 bytes), and how many the pool has room for at first —
  *  it grows with a block that brings more: CLAP sets no limit on a block's events (events.h), so neither does this host. */
 const EVENT_SIZE = 112;
@@ -594,6 +640,7 @@ export class ClapHost {
           readonly: (this.u32(this.scratch + INFO.flags) & (1 << 3)) !== 0,
           hidden: (this.u32(this.scratch + INFO.flags) & (1 << 2)) !== 0,
           module: this.cstr(this.scratch + INFO.module),
+          flags: this.u32(this.scratch + INFO.flags),
         });
       }
       for (const p of this.params) if (p.readonly) this.readonlyIds.add(p.id);
@@ -983,6 +1030,12 @@ export class ClapHost {
     this.give(at);
     return out;
   }
+  /** How the plugin is to render (clap.render set: CLAP_RENDER_REALTIME, CLAP_RENDER_OFFLINE) — true: taken; false: the
+   *  plugin refused it, or has no clap.render (it renders as it always does). */
+  setRenderMode(mode: 'realtime' | 'offline'): boolean {
+    const ext = this.extension('clap.render');
+    return !!ext && !!this.fn(this.u32(ext + 4))(this.plugin, mode === 'offline' ? 1 : 0);
+  }
   /** Its voices (clap.voice-info get); null: it offers none (not an instrument). */
   voiceInfo(): { count: number; capacity: number; flags: number } | null {
     const ext = this.extension('clap.voice-info');
@@ -993,6 +1046,161 @@ export class ClapHost {
     const out = { count: d.getUint32(info, true), capacity: d.getUint32(info + 4, true), flags: Number(d.getBigUint64(info + 8, true)) };
     this.give(info);
     return out;
+  }
+  /** What clap-info tells of this plugin, as its JSON (ClapInfo): activated first as clap-info does (48 kHz, blocks
+   *  of up to 4096; deactivated again after) when it is not — latency and tail are known only then. */
+  info(): ClapInfo {
+    const was = this.active;
+    if (!was) this.activate(48000, 4096);
+    try {
+      const f = this.descriptorFields('factory');
+      const descriptor: ClapInfo['descriptor'] = { name: f.name as string, id: f.id as string };
+      if (f.version !== null) descriptor.version = f.version as string;
+      if (f.vendor !== null) descriptor.vendor = f.vendor as string;
+      if (f.description !== null) descriptor.description = f.description as string;
+      if ((f.features as string[]).length) descriptor.features = f.features as string[];
+      const ext: ClapInfo['extensions'] = {};
+      const no = { implemented: false };
+      ext['clap.params'] = this.paramsExt
+        ? {
+            implemented: true,
+            'param-count': this.params.length,
+            'param-info': this.params.map((p): ClapInfoParam => {
+              const flags = PARAM_FLAGS.filter(([bit]) => p.flags & bit).map(([, name]) => name);
+              return {
+                id: `0x${p.id.toString(16)}`,
+                module: p.module,
+                name: p.name,
+                values: { min: p.min, max: p.max, default: p.init, current: this.value(p.id) },
+                ...(flags.length ? { flags } : {}),
+              };
+            }),
+          }
+        : no;
+      ext['clap.audio-ports'] = this.audioPortsJson();
+      ext['clap.note-ports'] = this.notePortsJson();
+      const latency = this.latency();
+      ext['clap.latency'] = latency === null ? no : { implemented: true, latency };
+      const tail = this.tail();
+      ext['clap.tail'] = tail === null ? no : { implemented: true, tail };
+      ext['clap.gui'] = this.guiJson();
+      const state = this.hasState ? this.saveState() : null;
+      ext['clap.state'] = this.hasState ? { implemented: true, 'bytes-written': state?.length ?? 0 } : no;
+      const names = this.noteNames();
+      ext['clap.note-name'] = names === null ? no : { implemented: true, count: names.length, ...(names.length ? { note_names: names } : {}) };
+      ext['clap.audio-ports-config'] = this.audioPortsConfigJson();
+      for (const id of IMPLEMENTED_ONLY) ext[id] = { implemented: this.hasExtension(id) };
+      return { descriptor, 'plugin-index': this.plugins.indexOf(descriptor.id), extensions: ext };
+    } finally {
+      if (!was) this.deactivate();
+    }
+  }
+  // (clap-info's createAudioPortsJson: clap_audio_port_info — id 0, name 4, flags 260, channel_count 264, port_type 268,
+  // in_place_pair 272)
+  private audioPortsJson(): ClapInfo['extensions'][string] {
+    const ext = this.extension('clap.audio-ports');
+    if (!ext) return { implemented: false };
+    const side = (input: boolean) => {
+      const n = this.fn(this.u32(ext))(this.plugin, input) >>> 0;
+      const at = this.take(296);
+      const out: Record<string, unknown>[] = [];
+      for (let i = 0; i < n; i++) {
+        if (!this.fn(this.u32(ext + 4))(this.plugin, i, input, at)) throw new Error(`clap.audio-ports get ${i} failed`);
+        const flags = this.u32(at + 260);
+        const fields = AUDIO_PORT_FLAGS.filter(([bit]) => flags & bit).map(([, name]) => name);
+        const type = this.u32(at + 268);
+        const pair = this.u32(at + 272);
+        out.push({
+          name: this.cstr(at + 4),
+          id: this.u32(at),
+          'channel-count': this.u32(at + 264),
+          ...(type ? { 'port-type': this.cstr(type) } : {}),
+          flags: { value: flags, ...(fields.length ? { fields } : {}) },
+          ...(pair !== 0xffffffff ? { 'in-place-pair': pair } : {}),
+        });
+      }
+      this.give(at);
+      return out;
+    };
+    const inputs = side(true);
+    const outputs = side(false);
+    return { implemented: true, 'input-port-count': inputs.length, 'output-port-count': outputs.length, 'input-ports': inputs, 'output-ports': outputs };
+  }
+  // (clap-info's createNotePortsJson: clap_note_port_info — id 0, supported_dialects 4, preferred_dialect 8, name 12)
+  private notePortsJson(): ClapInfo['extensions'][string] {
+    const ext = this.extension('clap.note-ports');
+    if (!ext) return { implemented: false };
+    const side = (input: boolean) => {
+      const n = this.fn(this.u32(ext))(this.plugin, input) >>> 0;
+      const at = this.take(268);
+      const out: Record<string, unknown>[] = [];
+      for (let i = 0; i < n; i++) {
+        if (!this.fn(this.u32(ext + 4))(this.plugin, i, input, at)) throw new Error(`clap.note-ports get ${i} failed`);
+        const supported = this.u32(at + 4);
+        const preferred = this.u32(at + 8);
+        const dialects = NOTE_DIALECTS.filter(([bit]) => supported & bit);
+        const pref = dialects.find(([bit]) => bit === preferred);
+        out.push({
+          id: this.u32(at),
+          name: this.cstr(at + 12),
+          ...(dialects.length ? { dialects: dialects.map(([, name]) => name) } : {}),
+          ...(pref ? { preferred: pref[1] } : {}),
+        });
+      }
+      this.give(at);
+      return out;
+    };
+    const inputs = side(true);
+    const outputs = side(false);
+    return { implemented: true, 'input-port-count': inputs.length, 'output-port-count': outputs.length, 'input-ports': inputs, 'output-ports': outputs };
+  }
+  // (clap-info's createGuiJson: the window APIs it supports, embedded and floating, and the one it prefers — CLAP's
+  // window APIs, webview among them: a WebCLAP plugin's)
+  private guiJson(): ClapInfo['extensions'][string] {
+    const ext = this.extension('clap.gui');
+    if (!ext) return { implemented: false };
+    const supported: string[] = [];
+    for (const api of WINDOW_APIS)
+      for (const floating of [false, true]) {
+        const at = this.text(api);
+        if (this.fn(this.u32(ext))(this.plugin, at, floating)) supported.push(floating ? `${api}.floating` : api);
+        this.give(at);
+      }
+    const at = this.take(8);
+    const out: ClapInfo['extensions'][string] = { implemented: true, api_supported: supported.length ? supported : null };
+    if (this.fn(this.u32(ext + 4))(this.plugin, at, at + 4) && this.u32(at))
+      out.preferred_api = { api: this.cstr(this.u32(at)), floating: this.view().getUint8(at + 4) !== 0 };
+    this.give(at);
+    return out;
+  }
+  // (clap-info's createAudioPortsConfigJson: clap_audio_ports_config — id 0, name 4, input_port_count 260,
+  // output_port_count 264, has_main_input 268, main_input_channel_count 272, main_input_port_type 276, has_main_output
+  // 280, main_output_channel_count 284, main_output_port_type 288)
+  private audioPortsConfigJson(): ClapInfo['extensions'][string] {
+    const ext = this.extension('clap.audio-ports-config');
+    if (!ext) return { implemented: false };
+    const n = this.fn(this.u32(ext))(this.plugin) >>> 0;
+    const at = this.take(292);
+    const configs: Record<string, unknown>[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!this.fn(this.u32(ext + 4))(this.plugin, i, at)) throw new Error(`clap.audio-ports-config get ${i} failed`);
+      const d = this.view();
+      const text = (o: number) => (this.u32(at + o) ? this.cstr(this.u32(at + o)) : null);
+      configs.push({
+        id: this.u32(at),
+        name: this.cstr(at + 4),
+        'input-port-count': this.u32(at + 260),
+        'output-port-count': this.u32(at + 264),
+        'has-main-input': d.getUint8(at + 268) !== 0,
+        'main-input-channel-count': this.u32(at + 272),
+        'main-input-port_type': text(276),
+        'has-main-output': d.getUint8(at + 280) !== 0,
+        'main-output-channel-count': this.u32(at + 284),
+        'main-output-port_type': text(288),
+      });
+    }
+    this.give(at);
+    return { implemented: true, count: n, ...(n ? { configs } : {}) };
   }
   /** The page: its uri (clap.webview/3 get_uri) and its size (clap.gui get_size). */
   pageUri(): string {

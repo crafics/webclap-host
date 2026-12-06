@@ -51,7 +51,7 @@ every way this host and faustwasm-webclap play a plugin.
 Each asked by its id and used **only when the plugin returns it** (`host.h`: "returns null if not supported"):
 `clap.params`, `clap.state`, `clap.audio-ports`, `clap.note-ports` (the dialect the plugin prefers: CLAP notes, else
 MIDI), `clap.latency`, `clap.tail`, `clap.gui` and `clap.webview/3` (a page), `clap.remote-controls`,
-`clap.note-name`, `clap.voice-info`.
+`clap.note-name`, `clap.voice-info`, `clap.render` (`setRenderMode`), `clap.audio-ports-config` (only for `info`).
 
 ### Host extensions it offers
 
@@ -78,6 +78,17 @@ Mixing, routing, latency compensation between plugins, where a state is stored, 
 an application's (FaustWave's engine), not this package's. The host hands out what CLAP gives: values, states as bytes,
 latency, tail, the page's messages.
 
+## Info, offline
+
+`info()` — what clap-info writes of one plugin (its JSON's `plugins[i]`, free-audio/clap-info @04c932f5): the same keys,
+the same values, so a reader of clap-info's JSON reads it. Activated as clap-info does when it is not (48 kHz, blocks
+of up to 4096), and left as it was. Beyond clap-info only where CLAP is: `webview` among the window APIs it asks
+(gui.h's `CLAP_WINDOW_API_WEBVIEW`); a note-ports extension it lacks says `implemented`, where clap-info misspells it.
+
+`renderOffline` — a plugin played as a host plays it, block after block, its events on their frames (CLAP's time, over
+the whole render), the transport at a tempo or standing; `clap.render` set to offline where the plugin has it. A
+function over the host, no mixer: one plugin, its first audio port.
+
 ## Validate
 
 `validate` — clap-validator's tests carried over, named after its command (the same names, steps and texts), played through this host: on
@@ -90,6 +101,7 @@ commit it follows (faustwasm-webclap `test/native.test.ts`); its own tests are n
 |---|---|---|
 | T1 | the lifecycle (strict mode) on every way the host plays | here |
 | T3 | `validate` against the native validator | here, where `CLAP_VALIDATOR` and `WCLAP_BRIDGE` are set |
+| T6 | `info` as clap-info writes it; `renderOffline` the same whatever the blocks, an event outside it an error | here |
 | T5 | WCLAPs of other toolchains: Emscripten (openDAW Commons' Simple Sine, CC0), Rust (clack gain, polysynth: MIT/Apache), wasi-sdk with imported shared memory (Signalsmith basics: MIT; signalsmith-clap-cpp: BSL-1.0) — loaded, played, every lifecycle step, a state where they have one | here, the plugins with their licences under `test/plugins/` |
 
 ## Extending it
