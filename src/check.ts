@@ -20,16 +20,20 @@ import { memoryImportOf } from './memoryImport.js';
 /** What one preset (or the defaults: `preset` null) did. */
 export interface CheckedPreset {
   preset: string | null;
-  /** The loudest sample, over every channel and every note played (1: full scale). */
+  /** The loudest sample of a note (an effect: of its input), over every channel (1: full scale). */
   peak: number;
+  /** The loudest sample of a chord of all its voices at velocity 1 — told, not a problem (a synth of many voices is
+   *  louder than full scale with all of them at once, and is not wrong for it); null: not played. */
+  chordPeak: number | null;
   /** The largest mean of a channel while a note is held (an effect: while it is fed). */
   dc: number;
   /** Samples that were no number (NaN, ±Infinity). */
   nonFinite: number;
-  /** Seconds from the last note's end (an effect: its input's) until it stayed silent; null: not within the limit;
-   *  `endless`: the plugin says its tail is endless, and was not waited for. */
+  /** Seconds from the last note's end (an effect: its input's; one that plays by itself: its transport's stop) until it
+   *  stayed silent; null: not within the limit; `endless`: the plugin says its tail is endless, and was not waited for. */
   silentAfter: number | null | 'endless';
-  /** How much sharper the sound is just after a note's end than just before it (1: no different). */
+  /** How much sharper the sound is just after a note's end than just before it and than the note held on (1: no
+   *  different). */
   endClick: number;
   /** How much sharper a stolen voice makes the sound than the same notes apart (1: no different); null: not measured
    *  (no notes, or the plugin does not say its voices). */
@@ -89,11 +93,15 @@ export function sharpness(channels: Float32Array[], from: number, to: number, fr
 }
 const most = (xs: number[]): number => xs.reduce((m, x) => Math.max(m, x), 0);
 
-/** How much sharper the sound is in [at, at + 10 ms) than in the 10 ms before (1: no different). */
-export function endClick(channels: Float32Array[], at: number): number {
-  const before = most(sharpness(channels, at - 480, at));
+/** How much sharper the sound is in [at, at + 10 ms) than in the 10 ms before, and than `held` — the same note not
+ *  let go — in the same 10 ms (1: no different). A sound that changes by itself (a tremolo out of its trough) changes
+ *  in `held` as much. */
+export function endClick(channels: Float32Array[], at: number, held?: Float32Array[]): number {
   const after = most(sharpness(channels, at, at + 480));
-  return after < FAINT ? 1 : after / Math.max(before, FAINT);
+  if (after < FAINT) return 1;
+  const before = most(sharpness(channels, at - 480, at));
+  const kept = held ? most(sharpness(held, at, at + 480)) : 0;
+  return after / Math.max(before, kept, FAINT);
 }
 
 /** How much sharper `both` is around `at` than `held` and `alone` together (1: no different). */
@@ -123,18 +131,27 @@ function play(host: ClapHost, samples: number, notes: { at: number; ev: ClapEven
   return { out, ms };
 }
 
-/** Played on after `from` until the last 0.1 s stayed under QUIET: the seconds after `from`; null: not within `limit`. */
-function untilSilent(host: ClapHost, limit: number, transport: boolean, start: number): number | null {
+/** Played on until the last 0.1 s stayed under QUIET: the seconds it took; null: not within `limit`. */
+function untilSilent(host: ClapHost, limit: number): number | null {
   const window = SR / 10;
   let quietSince = 0;
   for (let s = 0; s < limit * SR; s += BLOCK) {
-    if (transport) host.setTransport(true, 120, ((start + s) * 120) / (60 * SR));
     const o = host.process([], Array.from({ length: host.audioIn }, () => new Float32Array(BLOCK)));
     const loud = o.some((ch) => ch.some((v) => !(Math.abs(v) < QUIET)));
     if (loud) quietSince = s + BLOCK;
     else if (s + BLOCK - quietSince >= window) return quietSince / SR;
   }
   return null;
+}
+
+/** The seconds from `from` to the last sample at or above QUIET (0: none). */
+function lastLoud(out: Float32Array[], from: number): number {
+  let last = from - 1;
+  for (const ch of out) for (let i = ch.length - 1; i > last; i--) if (!(Math.abs(ch[i]) < QUIET)) {
+    last = i;
+    break;
+  }
+  return (last + 1 - from) / SR;
 }
 
 function measure(out: Float32Array[], from: number, to: number): { peak: number; dc: number; nonFinite: number } {
@@ -180,40 +197,50 @@ export async function check(bytes: Uint8Array<ArrayBuffer>, o: CheckOptions = {}
     const h = fresh(preset);
     const tail = h.tail();
     const endless = tail === 0xffffffff;
+    // (where its sound comes out: a plugin's latency later than where it went in)
+    const lat = h.latency() ?? 0;
     // (a plugin that takes neither notes nor sound plays by itself, on the host's clock — a step sequencer: the
     // transport runs and its switches are on, else no step is set and it is silent)
     const itself = !h.notes && h.audioIn === 0;
-    if (itself) h.flush(switchesOf(h).map((p) => ({ time: 0, type: 'param', id: p.id, value: 1 }) as ClapEvent));
+    const switches = itself ? switchesOf(h).map((p) => ({ time: 0, type: 'param', id: p.id, value: 1 }) as ClapEvent) : [];
+    if (switches.length) h.flush(switches);
     const on = Math.round(0.05 * SR);
     const off = Math.round(0.55 * SR);
-    const end = Math.round(0.65 * SR);
+    const end = off + Math.max(Math.round(0.1 * SR), lat + 960);
     const feed = (c: number, i: number) => (i < off ? (i % 12000 === 0 ? 0.8 : 0) + 0.1 * Math.sin((2 * Math.PI * (220 + 110 * c) * i) / SR) : 0);
-    const played = play(
-      h,
-      end,
-      h.notes ? [{ at: on, ev: { time: 0, type: 'on', key, velocity: 0.8 } }, { at: off, ev: { time: 0, type: 'off', key } }] : [],
-      h.audioIn ? feed : undefined,
-      itself,
-    );
+    const note = { at: on, ev: { time: 0, type: 'on', key, velocity: 0.8 } as ClapEvent };
+    const played = play(h, end, h.notes ? [note, { at: off, ev: { time: 0, type: 'off', key } }] : [], h.audioIn ? feed : undefined, itself);
     const got = measure(played.out, on, off);
     let ms = played.ms;
     let blocks = Math.ceil(end / BLOCK);
-    const silentAfter = endless ? 'endless' : (() => {
-      const t = untilSilent(h, limit, itself, end);
-      return t === null ? null : t + (end - off) / SR;
-    })();
-    const ends = h.notes ? endClick(played.out, off) : 1;
+    // (silent after: its last note's end, its input's end — or, playing by itself, its transport's stop)
+    const from = itself ? end : off;
+    if (itself) h.play(false);
+    const waited = endless ? null : untilSilent(h, limit);
+    const silentAfter = endless ? 'endless' : waited === null ? null : waited > 0 ? waited + (end - from) / SR : lastLoud(played.out, from);
     h.destroy();
+
+    // a note's end, against the same note held on
+    let ends = 1;
+    if (h.notes) {
+      const x = fresh(preset);
+      const kept = play(x, end, [note]);
+      x.destroy();
+      ms += kept.ms;
+      blocks += Math.ceil(end / BLOCK);
+      ends = endClick(played.out, off + lat, kept.out);
+    }
 
     // a stolen voice: the voices held, then one more (velocity 1: the loudest the plugin is asked to be)
     let steal: number | null = null;
+    let chordPeak: number | null = null;
     if (h.notes && voices && voices <= 64) {
       const at = Math.round(0.3 * SR);
       const keys = Array.from({ length: voices }, (_, i) => (key + 2 * i) % 128);
       const extra = (key + 2 * voices) % 128;
       const held = keys.map((k) => ({ at: on, ev: { time: 0, type: 'on', key: k, velocity: 1 } as ClapEvent }));
       const more = { at, ev: { time: 0, type: 'on', key: extra, velocity: 1 } as ClapEvent };
-      const n = Math.round(0.5 * SR);
+      const n = Math.max(Math.round(0.5 * SR), at + lat + 1200);
       const runs = [held, [more], [...held, more]].map((notes) => {
         const x = fresh(preset);
         const r = play(x, n, notes);
@@ -224,10 +251,10 @@ export async function check(bytes: Uint8Array<ArrayBuffer>, o: CheckOptions = {}
         ms += r.ms;
         blocks += Math.ceil(n / BLOCK);
         const m = measure(r.out, 0, 0);
-        got.peak = Math.max(got.peak, m.peak);
+        chordPeak = Math.max(chordPeak ?? 0, m.peak);
         got.nonFinite += m.nonFinite;
       }
-      steal = stealClick(runs[2].out, runs[0].out, runs[1].out, at);
+      steal = stealClick(runs[2].out, runs[0].out, runs[1].out, at + lat);
     }
 
     const name = preset?.name ?? null;
@@ -236,10 +263,11 @@ export async function check(bytes: Uint8Array<ArrayBuffer>, o: CheckOptions = {}
     if (!(got.peak > 0)) problems.push(h.notes ? `it is silent: a note at key ${key} made no sound` : h.audioIn ? 'it is silent: its input made no sound' : 'it is silent: it played nothing on the running transport');
     if (got.peak > 1) problems.push(`it goes over full scale: peak ${(20 * Math.log10(got.peak)).toFixed(1)} dBFS`);
     if (got.dc > DC) problems.push(`it carries DC: a channel's mean is ${got.dc.toFixed(3)} while it plays`);
-    if (silentAfter === null) problems.push(`it does not fall silent within ${limit} s after ${h.notes ? 'its last note' : itself ? 'it starts' : 'its input'} ends${tail !== null ? ` (its tail says ${(tail / SR).toFixed(2)} s)` : ''}`);
+    // (one that plays by itself may be a drone, which never stops: told, not a problem)
+    if (silentAfter === null && !itself) problems.push(`it does not fall silent within ${limit} s after ${h.notes ? 'its last note ends' : 'its input ends'}${tail !== null ? ` (its tail says ${(tail / SR).toFixed(2)} s)` : ''}`);
     if (ends > END_CLICK) problems.push(`a note's end clicks: ${(10 * Math.log10(ends)).toFixed(0)} dB sharper than the sound before it`);
     if (steal !== null && steal > STEAL_CLICK) problems.push(`a stolen voice clicks: ${(10 * Math.log10(steal)).toFixed(0)} dB sharper than the same notes apart`);
-    presets.push({ preset: name, peak: got.peak, dc: got.dc, nonFinite: got.nonFinite, silentAfter, endClick: ends, stealClick: steal, cost: ms / blocks / ((BLOCK / SR) * 1000), problems });
+    presets.push({ preset: name, peak: got.peak, chordPeak, dc: got.dc, nonFinite: got.nonFinite, silentAfter, endClick: ends, stealClick: steal, cost: ms / blocks / ((BLOCK / SR) * 1000), problems });
   }
 
   let checked: CheckReport['conformance'] = null;

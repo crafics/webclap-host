@@ -17,6 +17,16 @@ describe("a note's end", () => {
   it('cut at once clicks on a high tone too — a kink, not a steep slope (a high tone is all steep slopes)', () => {
     expect(endClick([sine(1000, 48000, (i) => (i < at ? 0.5 : 0), Math.PI / 2)], at)).toBeGreaterThan(END_CLICK);
   });
+  it('in a gap of an arpeggio, the next tone starting by itself just after it, is no click — the note held on starts it too', () => {
+    // (silent for the 10 ms before the note's end, a tone of its own from 1 ms after it; the release so slow it changes
+    // nothing within 10 ms)
+    const arp = (i: number) => (i < at - 960 ? 0.4 : i < at + 48 ? 0 : 0.4 * Math.min(1, (i - at - 48) / 96));
+    const held = [sine(440, 48000, arp)];
+    const letGo = [sine(440, 48000, (i) => arp(i) * (i < at ? 1 : Math.max(0, 1 - (i - at) / 48000)))];
+    expect(endClick(letGo, at, held)).toBeLessThan(END_CLICK);
+    // (without the note held on to compare with, it reads as one)
+    expect(endClick(letGo, at)).toBeGreaterThan(END_CLICK);
+  });
   it('faded out over 300 ms does not', () => {
     expect(endClick([sine(65, 48000, (i) => (i < at ? 0.5 : 0.5 * Math.max(0, 1 - (i - at) / 14400)))], at)).toBeLessThan(END_CLICK);
   });
