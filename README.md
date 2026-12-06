@@ -69,6 +69,15 @@ const [left, right] = renderOffline(host, {
 Block after block as a host plays it, each event on its frame — at one frame in the order given. The plugin is told
 `clap.render` `CLAP_RENDER_OFFLINE` where it has it. An event outside the render is an error.
 
+As a WAV file — [`@faustwave/audio-file`](https://www.npmjs.com/package/@faustwave/audio-file), a package of its own:
+
+```ts
+import { encodeWav } from '@faustwave/audio-file';
+writeFileSync('take.wav', encodeWav({ sampleRate: 48000, channels: [left, right] }, 'float32')); // or 'int16', dithered
+```
+
+A control's id by its Faust address (`/Patch/filter/cutoff`) in a plugin faustwasm-webclap built: its `paramIdOf`.
+
 ## Checking a plugin
 
 ```ts
