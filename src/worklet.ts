@@ -10,7 +10,7 @@
  * channel), its first output the plugin's output. The page's messages reach the plugin between two blocks, what it sends
  * its page goes out after each — as a WebCLAP host carries them (clap.webview/3, bytes both ways).
  */
-import { ClapHost, type ClapEvent } from './host.js';
+import { ClapHost, inBlock, type ClapEvent } from './host.js';
 import type { WorkletLoaded, WorkletMessage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
@@ -58,7 +58,15 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         this.tell({ type: 'failed', error: messageOf(err) });
       }
     } else if (m.type === 'events') {
-      for (const e of m.events) this.events.push({ ...e, time: 0 });
+      // (refused here, before a block: a wrong event of the caller's is not the plugin failing)
+      const events = m.events.map((e) => ({ ...e, time: 0 }));
+      try {
+        inBlock(events, BLOCK);
+      } catch (err) {
+        this.tell({ type: 'refused', error: messageOf(err) });
+        return;
+      }
+      this.events.push(...events);
     } else if (m.type === 'transport') {
       if (m.playing && !this.playing) this.beat = 0;
       this.playing = m.playing;

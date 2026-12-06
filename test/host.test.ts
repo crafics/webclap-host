@@ -124,12 +124,19 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
       expect(() => h.loadPreset(p as never), JSON.stringify(p)).toThrow("a preset is { location: { kind, path }, key } — one presets() found");
   });
 
-  it('after destroy: nothing more — process, the transport, destroy again refused', async () => {
-    const { h } = await load();
+  it('after destroy: nothing more — process, render, flush, the transport, a call of the plugin, destroy again refused', async () => {
+    const { h, p } = await load();
     h.activate(48000, 64);
     h.destroy();
-    expect(() => h.process()).toThrow('process after destroy');
+    // (refused before anything is written: its memory is given back, another plugin of the module may hold it now)
+    const many = Array.from({ length: 300 }, () => ({ time: 0, type: 'param' as const, id: p.id, value: p.min }));
+    expect(() => h.process(many, [new Float32Array(64)])).toThrow('process after destroy');
+    expect(() => h.render([new Float32Array(64)], 0, 64, many)).toThrow('render after destroy');
+    expect(() => h.processChecked(64, many, [], 0)).toThrow('process after destroy');
+    expect(() => h.flush(many)).toThrow('flush after destroy');
     expect(() => h.setTransport(true, 120, 0)).toThrow('transport after destroy');
+    expect(() => h.value(p.id)).toThrow('a call of the plugin after destroy');
+    expect(() => h.activate(48000, 64)).toThrow('after destroy');
     expect(() => h.destroy()).toThrow('destroy after destroy');
   });
 

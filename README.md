@@ -71,8 +71,8 @@ send({ type: 'transport', playing: true, bpm: 120 });
 ```
 
 `loaded` says its name, notes, channels and page; events land on the first frame of the next block (the main thread
-cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); a plugin that fails is gone and says
-`failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
+cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
+plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
 `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
 (`bundleOf(tarGz).files`) and show that one; how a host frames it is the host's.
 

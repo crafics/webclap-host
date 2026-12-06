@@ -10,6 +10,9 @@ describe('MIDI 1.0 -> CLAP (clap-wrapper auv2 process.cpp)', () => {
   it('a note on and off are CLAP notes, velocity 0..1; a note on of velocity 0 is the off', () => {
     expect(fromMidi([0x93, 60, 127], 5)).toEqual({ time: 5, type: 'on', key: 60, channel: 3, velocity: 1 });
     expect(fromMidi([0x83, 60, 64])).toEqual({ time: 0, type: 'off', key: 60, channel: 3, velocity: 64 / 127 });
+    // (a data byte is seven bits: from 128 on the message is broken, none — not a key 200 or a velocity of 1.6)
+    expect(fromMidi([0x90, 200, 100])).toBeNull();
+    expect(fromMidi([0x90, 60, 200])).toBeNull();
     expect(fromMidi([0x93, 60, 0])).toEqual({ time: 0, type: 'off', key: 60, channel: 3, velocity: 0 });
   });
   it('poly pressure is its key\'s PRESSURE, channel pressure the channel\'s (key -1)', () => {

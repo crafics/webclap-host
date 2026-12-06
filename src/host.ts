@@ -269,9 +269,11 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
 
 /** A block's events as CLAP asks for them — each on a whole frame of the block, in time order (events.h: "The host will
  *  deliver these sorted in sample order"); what is not is refused, not written as some other frame. */
-function inBlock(events: ClapEvent[], n: number): ClapEvent[] {
+export function inBlock(events: ClapEvent[], n: number): ClapEvent[] {
   let last = 0;
   for (const e of events) {
+    if (!EVENT_TYPES.has(e.type)) throw new Error(`an event of type ${String(e.type)}`);
+    if (e.type === 'expression' && !Object.hasOwn(NOTE_EXPRESSION, e.expression)) throw new Error(`a note expression ${String(e.expression)} (notes.ts NOTE_EXPRESSION)`);
     if (!Number.isInteger(e.time)) throw new Error(`an event at frame ${e.time} — a frame is a whole number`);
     if (!(e.time >= 0 && e.time < n)) throw new Error(`an event at frame ${e.time}, outside the block's 0..${n - 1}`);
     if (e.type === 'on' || e.type === 'off' || e.type === 'choke') noteOf(e);
@@ -280,6 +282,8 @@ function inBlock(events: ClapEvent[], n: number): ClapEvent[] {
   }
   return events;
 }
+
+const EVENT_TYPES = new Set<unknown>(['on', 'off', 'choke', 'expression', 'param', 'midi', 'raw']);
 
 /** A note as events.h has it (clap_event_note): key 0..127 and channel 0..15 — -1 every one, except on a note on
  *  ("A note-on event with a '-1' for port, channel or key is invalid") —, velocity 0..1. */
@@ -758,6 +762,7 @@ export class ClapHost {
    *  per input channel (what is not given: silence); the output channels (copies).
    *  What the plugin told the host meanwhile: `told()`. */
   process(events: ClapEvent[] = [], inputs: Float32Array[] = []): Float32Array[] {
+    this.alive('process');
     this.events = this.inPool(inBlock(events, this.frames));
     // (an input longer than the block is cut to it: its buffer holds one block)
     this.inputsAt(inputs, 0, this.frames);
@@ -785,6 +790,7 @@ export class ClapHost {
   /** `n` frames (at most the activated block) with `events` (their time from the range's start) into `outputs` from
    *  `from` on — a block split where the transport changes; an effect's `inputs` read from the same place (none: silence). */
   render(outputs: Float32Array[], from: number, n: number, events: ClapEvent[] = [], inputs: Float32Array[] = []): void {
+    this.alive('render');
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
     this.events = this.inPool(inBlock(events, n));
     this.view().setUint32(this.proc + 8, n, true);
@@ -827,7 +833,7 @@ export class ClapHost {
   }
   /** The transport is the activated one's (activate takes its room; before, there is none to write). */
   private transportReady(): void {
-    if (this.gone) throw new Error('transport after destroy');
+    this.alive('transport');
     if (!this.active) throw new Error('transport before activate');
   }
   /** Each input channel's `n` frames from `from` into the plugin's buffer — what is not given (no channel, or one that
@@ -842,7 +848,6 @@ export class ClapHost {
   }
   /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
   private startIfStopped(): void {
-    if (this.gone) throw new Error('process after destroy');
     if (!this.active) throw new Error('process before activate');
     if (!this.processing && !this.startProcessing()) throw new Error('start_processing failed');
   }
@@ -894,8 +899,7 @@ export class ClapHost {
     this.pluginReset();
   }
   destroy(): void {
-    if (this.gone) throw new Error('destroy after destroy');
-    this.gone = true;
+    this.alive('destroy');
     if (this.active) this.deactivate();
     if (this.guiMade) this.fn(this.u32(this.need(this.extension('clap.gui'), 'clap.gui') + 12))(this.plugin);
     this.pluginDestroy();
@@ -906,6 +910,7 @@ export class ClapHost {
       this.fn(this.u32(this.x.entry + 16))();
       this.x.inited = false;
     }
+    this.gone = true;
   }
   /** How big the module instance's memory is now (bytes) — what its plugins have taken of it. */
   memoryBytes(): number {
@@ -964,6 +969,7 @@ export class ClapHost {
   processChecked(n: number, events: ClapEvent[], inputs: Float32Array[], fill: number): {
     status: number; inputs: Float32Array[]; outputs: Float32Array[]; constantMask: bigint;
   } {
+    this.alive('process');
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
     this.events = this.inPool(inBlock(events, n));
     this.inputsAt(inputs, 0, this.frames);
@@ -1005,6 +1011,7 @@ export class ClapHost {
   }
   /** Param values set outside processing (params.flush) — what the plugin tells back lands in `told()`. */
   flush(events: ClapEvent[] = []): void {
+    this.alive('flush');
     this.need(this.paramsExt, 'clap.params');
     this.events = this.inPool(events);
     const call = () => this.fn(this.u32(this.paramsExt + 20))(this.plugin, this.list, this.outList);
@@ -1398,6 +1405,7 @@ export class ClapHost {
 
   /** A message from the page (clap.webview/3 receive): whether the plugin took it. */
   fromPage(bytes: Uint8Array): boolean {
+    this.alive('fromPage');
     const ext = this.need(this.extension('clap.webview/3'), 'clap.webview/3');
     const at = this.take(Math.max(bytes.length, 1));
     new Uint8Array(this.x.memory.buffer).set(bytes, at);
@@ -1432,7 +1440,12 @@ export class ClapHost {
   private u32(p: number): number {
     return this.view().getUint32(p, true);
   }
+  /** A call refused once the plugin is destroyed (plugin.h: nothing is called after destroy) — its memory given back. */
+  private alive(what: string): void {
+    if (this.gone) throw new Error(`${what} after destroy`);
+  }
   private fn(i: number): any {
+    this.alive('a call of the plugin');
     return this.x.table.get(i);
   }
   private cstr(p: number): string {
@@ -1472,6 +1485,7 @@ export class ClapHost {
     return events.map((e, i) => this.event(e, this.pool + i * EVENT_SIZE));
   }
   private take(n: number): number {
+    this.alive('a call of the plugin');
     const p = this.x.malloc(n);
     this.owned.add(p);
     return p;
