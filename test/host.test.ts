@@ -82,3 +82,58 @@ describe.skipIf(!existsSync(GAIN))('a block of many events', () => {
     expect(h.value(p.id)).toBeCloseTo(at(3006));
   });
 });
+
+describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it', () => {
+  const load = async () => {
+    const h = await ClapHost.load(new Uint8Array(readFileSync(GAIN)));
+    return { h, p: h.params[0] };
+  };
+
+  it('events off the block, out of time order, of no known type — refused, the block not played', async () => {
+    const { h, p } = await load();
+    h.activate(48000, 64);
+    const param = (time: number) => ({ time, type: 'param' as const, id: p.id, value: p.min });
+    for (const time of [-1, 64, 2.5, NaN]) expect(() => h.process([param(time)]), String(time)).toThrow(`an event at frame ${time}, outside the block's 0..63`);
+    expect(() => h.render([], 0, 16, [param(16)])).toThrow("outside the block's 0..15");
+    expect(() => h.process([param(5), param(4)])).toThrow('an event at frame 4 after one at 5 (events.h: sorted in sample order)');
+    expect(() => h.process([{ time: 0, type: 'noteon', key: 60 } as never])).toThrow('an event of type noteon');
+    for (const expression of ['loudness', 'toString']) expect(() => h.process([{ time: 0, type: 'expression', expression, value: 1 } as never])).toThrow(`a note expression ${expression}`);
+    // (the block with a refused event is not played: the value before it holds)
+    const before = h.value(p.id);
+    expect(() => h.process([{ time: 0, type: 'param', id: p.id, value: p.max }, param(64)])).toThrow('outside');
+    expect(h.value(p.id)).toBe(before);
+    h.process([param(0), param(0), param(63)]);
+  });
+
+  it('a transport before activate: refused (there is no transport yet to write)', async () => {
+    const { h } = await load();
+    expect(() => h.play(true)).toThrow('transport before activate');
+    expect(() => h.setTransport(true, 120, 0)).toThrow('transport before activate');
+    expect(() => h.setTransportFull(null)).toThrow('transport before activate');
+    h.activate(48000, 64);
+    h.setTransport(true, 120, 0);
+  });
+
+  it("an input shorter than the block: the rest silence, not the block before's", async () => {
+    const { h } = await load();
+    h.activate(48000, 64);
+    const ones = () => [new Float32Array(64).fill(1), new Float32Array(64).fill(1)];
+    expect(h.process([], ones())[0][63]).not.toBe(0);
+    const short = [new Float32Array(16).fill(1), new Float32Array(16).fill(1)];
+    const [l] = h.process([], short);
+    expect(l[15]).not.toBe(0);
+    expect([...l.subarray(16)].every((v) => v === 0)).toBe(true);
+    // (and a range of a split block, read from its place: an input that ends inside it)
+    h.process([], ones());
+    const out = [new Float32Array(64), new Float32Array(64)];
+    h.render(out, 32, 32, [], [new Float32Array(40).fill(1), new Float32Array(40).fill(1)]);
+    expect(out[0][39]).not.toBe(0);
+    expect([...out[0].subarray(40)].every((v) => v === 0)).toBe(true);
+  });
+
+  it('a value of a param the plugin has not: refused, not the value read before', async () => {
+    const { h, p } = await load();
+    h.value(p.id);
+    expect(() => h.value(0x7fff1234)).toThrow(`no value for param ${0x7fff1234}`);
+  });
+});

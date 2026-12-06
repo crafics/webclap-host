@@ -39,6 +39,11 @@ host's indexer does, `loadPreset` loads one through `clap.preset-load/2`), its l
 tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSize`, `fromPage`: `clap.gui` with the
 webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
 
+What it cannot pass on as CLAP asks, it refuses with an error instead of bending it: an event off the block's frames or
+out of time order (`events.h`: sorted in sample order), an event type or note expression it does not know, a transport
+before `activate`, the value of a param the plugin does not have. An input channel not given, or shorter than the
+block, is silence there.
+
 ## What a plugin is
 
 ```ts

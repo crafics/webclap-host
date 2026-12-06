@@ -267,6 +267,18 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
   return w;
 }
 
+/** A block's events as CLAP asks for them — each on a whole frame of the block, in time order (events.h: "The host will
+ *  deliver these sorted in sample order"); what is not is refused, not written as some other frame. */
+function inBlock(events: ClapEvent[], n: number): ClapEvent[] {
+  let last = 0;
+  for (const e of events) {
+    if (!(Number.isInteger(e.time) && e.time >= 0 && e.time < n)) throw new Error(`an event at frame ${e.time}, outside the block's 0..${n - 1}`);
+    if (e.time < last) throw new Error(`an event at frame ${e.time} after one at ${last} (events.h: sorted in sample order)`);
+    last = e.time;
+  }
+  return events;
+}
+
 export class ClapHost {
   /** Where this host says the plugin's bundle is (clap_entry.init) — the plugin's page is a `file:` URI under it. */
   static readonly BUNDLE = '/plugin.wclap';
@@ -729,13 +741,13 @@ export class ClapHost {
     d.setUint32(this.proc + 36, this.outList, true);
   }
 
-  /** One block: `events` (sorted by time) on their samples, `inputs` per input channel; the output channels (copies).
+  /** One block: `events` on their samples (each on a frame of the block, in time order — refused otherwise), `inputs`
+   *  per input channel (what is not given: silence); the output channels (copies).
    *  What the plugin told the host meanwhile: `told()`. */
   process(events: ClapEvent[] = [], inputs: Float32Array[] = []): Float32Array[] {
-    this.events = this.inPool(events);
-    const f = new Float32Array(this.x.memory.buffer);
+    this.events = this.inPool(inBlock(events, this.frames));
     // (an input longer than the block is cut to it: its buffer holds one block)
-    this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
+    this.inputsAt(inputs, 0, this.frames);
     this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
@@ -745,10 +757,12 @@ export class ClapHost {
 
   /** The host's transport plays (from the next block) or stands. */
   play(playing: boolean): void {
+    this.transportReady();
     this.view().setUint32(this.transport + 16, 1 | (playing ? 1 << 4 : 0), true);
   }
   /** The whole transport the next block is given: playing, its tempo, its position in beats. */
   setTransport(playing: boolean, bpm: number, beats: number): void {
+    this.transportReady();
     const d = this.view();
     d.setUint32(this.transport + 16, 1 | 2 | (playing ? 1 << 4 : 0), true); // has tempo, has beat time, playing
     d.setBigInt64(this.transport + 24, BigInt(Math.round(beats * 2147483648)), true);
@@ -759,12 +773,9 @@ export class ClapHost {
    *  `from` on — a block split where the transport changes; an effect's `inputs` read from the same place (none: silence). */
   render(outputs: Float32Array[], from: number, n: number, events: ClapEvent[] = [], inputs: Float32Array[] = []): void {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    this.events = this.inPool(events);
+    this.events = this.inPool(inBlock(events, n));
     this.view().setUint32(this.proc + 8, n, true);
-    if (this.ins.length) {
-      const f = new Float32Array(this.x.memory.buffer);
-      this.ins.forEach((p, c) => (inputs[c] ? f.set(inputs[c].subarray(from, from + n), p / 4) : f.fill(0, p / 4, p / 4 + n)));
-    }
+    this.inputsAt(inputs, from, n);
     this.startIfStopped();
     this.lastStatus = this.callProcess();
     this.events = [];
@@ -800,6 +811,20 @@ export class ClapHost {
   }
   private pluginDestroy(): void {
     this.fn(this.u32(this.plugin + PLUGIN.destroy))(this.plugin);
+  }
+  /** The transport is the activated one's (activate takes its room; before, there is none to write). */
+  private transportReady(): void {
+    if (!this.active) throw new Error('transport before activate');
+  }
+  /** Each input channel's `n` frames from `from` into the plugin's buffer — what is not given (no channel, or one that
+   *  ends before) is silence, not the block before's. */
+  private inputsAt(inputs: Float32Array[], from: number, n: number): void {
+    const f = new Float32Array(this.x.memory.buffer);
+    this.ins.forEach((p, c) => {
+      f.fill(0, p / 4, p / 4 + n);
+      const given = inputs[c]?.subarray(from, from + n);
+      if (given) f.set(given, p / 4);
+    });
   }
   /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
   private startIfStopped(): void {
@@ -911,6 +936,7 @@ export class ClapHost {
   }
   /** The transport the next blocks are given, whole (clap_event_transport); null: none — a free-running host. */
   setTransportFull(t: ClapTransport | null): void {
+    this.transportReady();
     this.view().setUint32(this.proc + 12, t ? this.transport : 0, true);
     if (!t) return;
     writeTransport(this.view(), this.transport, t);
@@ -922,9 +948,8 @@ export class ClapHost {
     status: number; inputs: Float32Array[]; outputs: Float32Array[]; constantMask: bigint;
   } {
     if (n < 1 || n > this.frames) throw new Error(`a block of 1..${this.frames} frames`);
-    this.events = this.inPool(events);
-    const f = new Float32Array(this.x.memory.buffer);
-    this.ins.forEach((p, c) => f.set(inputs[c]?.subarray(0, this.frames) ?? new Float32Array(this.frames), p / 4));
+    this.events = this.inPool(inBlock(events, n));
+    this.inputsAt(inputs, 0, this.frames);
     const u = new Uint32Array(this.x.memory.buffer);
     for (const p of this.outs) u.fill(fill >>> 0, p / 4, p / 4 + this.frames);
     const d = this.view();
@@ -947,7 +972,7 @@ export class ClapHost {
 
   value(id: number): number {
     this.need(this.paramsExt, 'clap.params');
-    this.fn(this.u32(this.paramsExt + 8))(this.plugin, id, this.scratch);
+    if (!this.fn(this.u32(this.paramsExt + 8))(this.plugin, id, this.scratch)) throw new Error(`no value for param ${id}`);
     return this.view().getFloat64(this.scratch, true);
   }
   valueToText(id: number, value: number): string | null {
@@ -1450,14 +1475,15 @@ export class ClapHost {
       new Uint8Array(this.x.memory.buffer).set(e.bytes, at);
       return at;
     }
+    if (e.type === 'expression' && !Object.hasOwn(NOTE_EXPRESSION, e.expression)) throw new Error(`a note expression ${String(e.expression)} (notes.ts NOTE_EXPRESSION)`);
     if (e.type === 'param') writeParam(d, at, e.time, e.id, e.value);
     else if (e.type === 'midi') writeMidi(d, at, e.time, 0, e.data);
     else if (e.type === 'expression')
       writeExpression(d, at, e.time, { noteId: e.noteId ?? -1, port: e.port ?? -1, channel: e.channel ?? -1, key: e.key ?? -1 }, NOTE_EXPRESSION[e.expression], e.value);
-    else {
+    else if (e.type === 'on' || e.type === 'off' || e.type === 'choke') {
       const type = e.type === 'on' ? CLAP_EVENT.noteOn : e.type === 'off' ? CLAP_EVENT.noteOff : CLAP_EVENT.choke;
       writeNote(d, at, e.time, type, { noteId: e.noteId ?? -1, port: e.port ?? 0, channel: e.channel ?? 0, key: e.key }, e.velocity ?? 0);
-    }
+    } else throw new Error(`an event of type ${String((e as { type: unknown }).type)}`);
     return at;
   }
 }
