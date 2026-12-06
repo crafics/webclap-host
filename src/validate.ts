@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * CLAP conformance for a WebCLAP module, on the host of this package — the tests of clap-validator (free-audio, MIT;
+ * clap-validator's validate for a WebCLAP module, on the host of this package — the tests of clap-validator (free-audio, MIT;
  * github.com/free-audio/clap-validator @ 5bc2ef3727, src/tests and src/plugin/process.rs), carried over: the same names,
  * the same steps, numbers and failure texts, as a WebAssembly host plays them — on any system, no native host and no
  * bridge between. Where the validator's helpers were not read (its audio buffers, its transport's mapping), the CLAP
@@ -15,10 +15,10 @@ import { CLAP_CORE_SPACE, CLAP_EVENT, CLAP_EVENT_IS_LIVE, writeExpression, write
 import { ClapHost, type ClapEvent, type ClapParam, type ClapPreset, type ClapTransport } from './host.js';
 import { memoryImportOf } from './memoryImport.js';
 
-export type ConformanceStatus = 'passed' | 'failed' | 'skipped' | 'warning';
-export interface ConformanceResult {
+export type ValidationStatus = 'passed' | 'failed' | 'skipped' | 'warning';
+export interface ValidationResult {
   test: string;
-  status: ConformanceStatus;
+  status: ValidationStatus;
   details?: string;
 }
 
@@ -399,7 +399,7 @@ class Scope {
 // ---- the tests --------------------------------------------------------------------------------------------------------------
 const BUFFER = 512;
 type Make = () => ClapHost;
-type Test = (make: Make, r: Rng) => ConformanceResult['status'] | { status: ConformanceStatus; details?: string } | void;
+type Test = (make: Make, r: Rng) => ValidationResult['status'] | { status: ValidationStatus; details?: string } | void;
 const skip = (details: string) => ({ status: 'skipped' as const, details });
 const noteScopeEvents = (h: ClapHost) => (h.notes ? [{ clap: true, midi: true }] : []);
 
@@ -961,14 +961,14 @@ function stateTest(make: Make, r: Rng, buffered: boolean, binary: boolean) {
 
 /** Every test, in the validator's order (then ours): a module (compiled) or its bytes (then the scan's time includes its
  *  compile, as a host's scan does). `only`: just these. */
-export async function conformance(plugin: WebAssembly.Module | Uint8Array<ArrayBuffer>, o: { only?: string[] } = {}): Promise<ConformanceResult[]> {
+export async function validate(plugin: WebAssembly.Module | Uint8Array<ArrayBuffer>, o: { only?: string[] } = {}): Promise<ValidationResult[]> {
   const t0 = performance.now();
   const module = plugin instanceof WebAssembly.Module ? plugin : await WebAssembly.compile(plugin);
   // (an imported memory's limits are read from the bytes - a compiled module does not tell them)
   const memory = plugin instanceof WebAssembly.Module ? null : memoryImportOf(plugin);
   ClapHost.of(module, undefined, memory);
   const scan = Math.round(performance.now() - t0);
-  const results: ConformanceResult[] = [];
+  const results: ValidationResult[] = [];
   const want = (name: string) => !o.only || o.only.includes(name);
   if (want('scan-time'))
     results.push(scan <= 100 ? { test: 'scan-time', status: 'passed', details: `The plugin can be scanned in ${scan} milliseconds.` } : { test: 'scan-time', status: 'warning', details: `The plugin took ${scan} milliseconds to scan` });

@@ -42,13 +42,13 @@ webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading ru
 ## Checking a plugin
 
 ```ts
-import { conformance } from '@faustwave/webclap-host';
+import { validate } from '@faustwave/webclap-host';
 
-for (const r of await conformance(moduleBytes)) console.log(r.status, r.test, r.details ?? '');
+for (const r of await validate(moduleBytes)) console.log(r.status, r.test, r.details ?? '');
 ```
 
-`conformance` runs a plugin through the checks a CLAP host makes of one — params, state, events, processing, the
-lifecycle — in the spirit of the clap-validator, without a native toolchain; `watchLifecycle` reports every call made
+`validate` runs clap-validator's tests on a plugin — its `validate`, carried over: params, state, events, processing, the
+lifecycle — without a native toolchain; `watchLifecycle` reports every call made
 out of CLAP's order.
 
 ## Building
