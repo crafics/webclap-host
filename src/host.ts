@@ -812,7 +812,6 @@ export class ClapHost {
   private pluginDestroy(): void {
     this.fn(this.u32(this.plugin + PLUGIN.destroy))(this.plugin);
   }
-  /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
   /** The transport is the activated one's (activate takes its room; before, there is none to write). */
   private transportReady(): void {
     if (!this.active) throw new Error('transport before activate');
@@ -827,6 +826,7 @@ export class ClapHost {
       if (given) f.set(given, p / 4);
     });
   }
+  /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
   private startIfStopped(): void {
     if (!this.active) throw new Error('process before activate');
     if (!this.processing && !this.startProcessing()) throw new Error('start_processing failed');
@@ -1475,7 +1475,7 @@ export class ClapHost {
       new Uint8Array(this.x.memory.buffer).set(e.bytes, at);
       return at;
     }
-    if (e.type === 'expression' && !(e.expression in NOTE_EXPRESSION)) throw new Error(`a note expression ${String(e.expression)} (notes.ts NOTE_EXPRESSION)`);
+    if (e.type === 'expression' && !Object.hasOwn(NOTE_EXPRESSION, e.expression)) throw new Error(`a note expression ${String(e.expression)} (notes.ts NOTE_EXPRESSION)`);
     if (e.type === 'param') writeParam(d, at, e.time, e.id, e.value);
     else if (e.type === 'midi') writeMidi(d, at, e.time, 0, e.data);
     else if (e.type === 'expression')

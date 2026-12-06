@@ -97,7 +97,11 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
     expect(() => h.render([], 0, 16, [param(16)])).toThrow("outside the block's 0..15");
     expect(() => h.process([param(5), param(4)])).toThrow('an event at frame 4 after one at 5 (events.h: sorted in sample order)');
     expect(() => h.process([{ time: 0, type: 'noteon', key: 60 } as never])).toThrow('an event of type noteon');
-    expect(() => h.process([{ time: 0, type: 'expression', expression: 'loudness', value: 1 } as never])).toThrow('a note expression loudness');
+    for (const expression of ['loudness', 'toString']) expect(() => h.process([{ time: 0, type: 'expression', expression, value: 1 } as never])).toThrow(`a note expression ${expression}`);
+    // (the block with a refused event is not played: the value before it holds)
+    const before = h.value(p.id);
+    expect(() => h.process([{ time: 0, type: 'param', id: p.id, value: p.max }, param(64)])).toThrow('outside');
+    expect(h.value(p.id)).toBe(before);
     h.process([param(0), param(0), param(63)]);
   });
 
@@ -119,6 +123,12 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
     const [l] = h.process([], short);
     expect(l[15]).not.toBe(0);
     expect([...l.subarray(16)].every((v) => v === 0)).toBe(true);
+    // (and a range of a split block, read from its place: an input that ends inside it)
+    h.process([], ones());
+    const out = [new Float32Array(64), new Float32Array(64)];
+    h.render(out, 32, 32, [], [new Float32Array(40).fill(1), new Float32Array(40).fill(1)]);
+    expect(out[0][39]).not.toBe(0);
+    expect([...out[0].subarray(40)].every((v) => v === 0)).toBe(true);
   });
 
   it('a value of a param the plugin has not: refused, not the value read before', async () => {
