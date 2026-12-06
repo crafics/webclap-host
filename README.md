@@ -47,6 +47,18 @@ import { conformance } from '@faustwave/webclap-host';
 for (const r of await conformance(moduleBytes)) console.log(r.status, r.test, r.details ?? '');
 ```
 
+`check` plays a plugin as a DAW would, offline, at its defaults and at each of its presets, and says what is wrong
+— a sentence each: silent, a sample that is no number, over full scale, DC, not silent after its last note (or input),
+a note's end or a stolen voice that clicks; then the conformance checks below. A click is measured against the same
+notes played apart, so a drum's hard attack is no click.
+
+```ts
+import { check } from '@faustwave/webclap-host';
+
+const report = await check(moduleBytes); // { plugin, presets: [{ preset, peak, dc, silentAfter, endClick, stealClick, cost, problems }], conformance, ok }
+for (const p of report.presets) console.log(p.preset ?? '(defaults)', p.problems.join('; ') || 'ok');
+```
+
 `conformance` runs a plugin through the checks a CLAP host makes of one — params, state, events, processing, the
 lifecycle — in the spirit of the clap-validator, without a native toolchain; `watchLifecycle` reports every call made
 out of CLAP's order.
