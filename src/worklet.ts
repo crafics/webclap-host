@@ -72,8 +72,13 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     }
   }
 
+  /** The plugin goes (one that failed may fail its destroy too: it is gone all the same). */
   private drop(): void {
-    this.host?.destroy();
+    try {
+      this.host?.destroy();
+    } catch {
+      // (gone all the same)
+    }
     this.host = null;
     this.events = [];
   }
@@ -104,7 +109,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       this.tellPage();
     } catch (err) {
       // (a plugin that fails is gone — the main thread hears why, the audio thread goes on)
-      this.host = null;
+      this.drop();
       this.tell({ type: 'failed', error: messageOf(err) });
     }
     return true;

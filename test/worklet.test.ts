@@ -87,6 +87,19 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     w.close();
   });
 
+  it('a second load replaces the first: the synth goes, the effect plays', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    w.heard.length = 0;
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)) });
+    expect(await w.next('loaded')).toMatchObject({ notes: false, audioIn: 2 });
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+
   it('a module that is no plugin: failed, said; the worklet plays silence', async () => {
     const w = made();
     w.send({ type: 'load', module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
