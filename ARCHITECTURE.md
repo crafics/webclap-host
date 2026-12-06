@@ -78,9 +78,9 @@ Mixing, routing, latency compensation between plugins, where a state is stored, 
 an application's (FaustWave's engine), not this package's. The host hands out what CLAP gives: values, states as bytes,
 latency, tail, the page's messages.
 
-## Conformance
+## Validate
 
-`conformance` — clap-validator's tests carried over (the same names, steps and texts), played through this host: on
+`validate` — clap-validator's tests carried over, named after its command (the same names, steps and texts), played through this host: on
 any system, without a native host. It must say what the native validator says for the same plugin, built from the
 commit it follows (faustwasm-webclap `test/native.test.ts`); its own tests are named `fw-*`.
 
@@ -89,7 +89,7 @@ commit it follows (faustwasm-webclap `test/native.test.ts`); its own tests are n
 | | What | Where |
 |---|---|---|
 | T1 | the lifecycle (strict mode) on every way the host plays | here |
-| T3 | `conformance` against the native validator | here, where `CLAP_VALIDATOR` and `WCLAP_BRIDGE` are set |
+| T3 | `validate` against the native validator | here, where `CLAP_VALIDATOR` and `WCLAP_BRIDGE` are set |
 | T5 | WCLAPs of other toolchains: Emscripten (openDAW Commons' Simple Sine, CC0), Rust (clack gain, polysynth: MIT/Apache), wasi-sdk with imported shared memory (Signalsmith basics: MIT; signalsmith-clap-cpp: BSL-1.0) — loaded, played, every lifecycle step, a state where they have one | here, the plugins with their licences under `test/plugins/` |
 
 ## Extending it

@@ -5,7 +5,7 @@
 
 /**
  * CLAP events as bytes (clap/events.h, wasm32 — little endian, pointers 4 bytes) — written once for the package: the host
- * writes them into a plugin's memory, the conformance run into its own bytes (they had a copy each).
+ * writes them into a plugin's memory, validate's run into its own bytes (they had a copy each).
  */
 
 import type { ClapTransport } from './host.js';
