@@ -93,7 +93,8 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
     const { h, p } = await load();
     h.activate(48000, 64);
     const param = (time: number) => ({ time, type: 'param' as const, id: p.id, value: p.min });
-    for (const time of [-1, 64, 2.5, NaN]) expect(() => h.process([param(time)]), String(time)).toThrow(`an event at frame ${time}, outside the block's 0..63`);
+    for (const time of [-1, 64]) expect(() => h.process([param(time)]), String(time)).toThrow(`an event at frame ${time}, outside the block's 0..63`);
+    for (const time of [2.5, NaN]) expect(() => h.process([param(time)]), String(time)).toThrow(`an event at frame ${time} — a frame is a whole number`);
     expect(() => h.render([], 0, 16, [param(16)])).toThrow("outside the block's 0..15");
     expect(() => h.process([param(5), param(4)])).toThrow('an event at frame 4 after one at 5 (events.h: sorted in sample order)');
     expect(() => h.process([{ time: 0, type: 'noteon', key: 60 } as never])).toThrow('an event of type noteon');
@@ -103,6 +104,40 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
     expect(() => h.process([{ time: 0, type: 'param', id: p.id, value: p.max }, param(64)])).toThrow('outside');
     expect(h.value(p.id)).toBe(before);
     h.process([param(0), param(0), param(63)]);
+  });
+
+  it("notes as events.h has them: key 0..127 (a note off -1: every one), channel 0..15, velocity 0..1 — else refused", async () => {
+    const { h } = await load();
+    h.activate(48000, 64);
+    const on = (n: object) => ({ time: 0, type: 'on' as const, key: 60, ...n });
+    expect(() => h.process([on({ key: 200 })])).toThrow("a note on at key 200 — CLAP's keys are 0..127 (events.h)");
+    expect(() => h.process([on({ key: -1 })])).toThrow("a note on at key -1 — CLAP's keys are 0..127");
+    expect(() => h.process([on({ key: 60.5 })])).toThrow('at key 60.5');
+    expect(() => h.process([on({ velocity: 5 })])).toThrow("a note on at velocity 5 — CLAP's velocity is 0..1 (events.h)");
+    expect(() => h.process([on({ channel: 16 })])).toThrow("a note on on channel 16 — CLAP's channels are 0..15");
+    h.process([on({ velocity: 0 }), on({ velocity: 1, channel: 15, key: 127 }), { time: 1, type: 'off', key: -1, channel: -1 }, { time: 2, type: 'choke', key: 0 }]);
+  });
+
+  it('a preset not as presets() gives them: refused, said so', async () => {
+    const { h } = await load();
+    for (const p of [{}, { location: 'x' }, { location: { kind: 1, path: 3 }, key: null }, { location: { kind: 1, path: null }, key: 7 }])
+      expect(() => h.loadPreset(p as never), JSON.stringify(p)).toThrow("a preset is { location: { kind, path }, key } — one presets() found");
+  });
+
+  it('after destroy: nothing more — process, render, flush, the transport, a call of the plugin, destroy again refused', async () => {
+    const { h, p } = await load();
+    h.activate(48000, 64);
+    h.destroy();
+    // (refused before anything is written: its memory is given back, another plugin of the module may hold it now)
+    const many = Array.from({ length: 300 }, () => ({ time: 0, type: 'param' as const, id: p.id, value: p.min }));
+    expect(() => h.process(many, [new Float32Array(64)])).toThrow('process after destroy');
+    expect(() => h.render([new Float32Array(64)], 0, 64, many)).toThrow('render after destroy');
+    expect(() => h.processChecked(64, many, [], 0)).toThrow('process after destroy');
+    expect(() => h.flush(many)).toThrow('flush after destroy');
+    expect(() => h.setTransport(true, 120, 0)).toThrow('transport after destroy');
+    expect(() => h.value(p.id)).toThrow('a call of the plugin after destroy');
+    expect(() => h.activate(48000, 64)).toThrow('after destroy');
+    expect(() => h.destroy()).toThrow('destroy after destroy');
   });
 
   it('a transport before activate: refused (there is no transport yet to write)', async () => {

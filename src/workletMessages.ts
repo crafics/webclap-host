@@ -36,5 +36,7 @@ export type WorkletReply =
   | { type: 'failed'; error: string }
   /** What the plugin sends its page (clap.webview/3 send): the bytes, for the page. */
   | { type: 'toPage'; bytes: ArrayBuffer }
+  /** A message the worklet does not pass on (events off CLAP's ranges or of no known type): why — the plugin plays on. */
+  | { type: 'refused'; error: string }
   /** The size the plugin asks for its page (clap.gui request_resize — taken). */
   | { type: 'resize'; width: number; height: number };

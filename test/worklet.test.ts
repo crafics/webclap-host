@@ -100,6 +100,24 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     w.close();
   });
 
+  it("events off CLAP's ranges or of no known type: the message refused, said so — the plugin plays on", async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 100 }] });
+    w.send({ type: 'events', events: [{ time: 0, type: 'bogus' } as never] });
+    await w.settle();
+    expect(w.heard.filter((m) => m.type === 'refused')).toEqual([
+      { type: 'refused', error: "a note on at velocity 100 — CLAP's velocity is 0..1 (events.h)" },
+      { type: 'refused', error: 'an event of type bogus' },
+    ]);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    expect(w.heard.some((m) => m.type === 'failed')).toBe(false);
+    w.close();
+  });
+
   it('a module that is no plugin: failed, said; the worklet plays silence', async () => {
     const w = made();
     w.send({ type: 'load', module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
@@ -112,11 +130,12 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     const w = made();
     w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
     await w.next('loaded');
-    w.send({ type: 'events', events: [{ time: 0, type: 'bogus' } as never] });
+    // (an event the host cannot write: more bytes than an event has — passed in, refused by the host in the block)
+    w.send({ type: 'events', events: [{ time: 0, type: 'raw', bytes: new Uint8Array(500) }] });
     await w.settle();
     w.blocks(3);
     await w.settle();
-    expect(w.heard.filter((m) => m.type === 'failed')).toEqual([{ type: 'failed', error: 'an event of type bogus' }]);
+    expect(w.heard.filter((m) => m.type === 'failed')).toEqual([{ type: 'failed', error: 'an event of at most 112 bytes' }]);
     // (gone: a note now is not played)
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();

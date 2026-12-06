@@ -40,6 +40,8 @@ export function fromMidi(data: ArrayLike<number>, time = 0): ClapEvent | null {
   const status = data[0];
   if (status < 0x80 || status === 0xf0 || status === 0xf7) return null;
   const d1 = data[1] ?? 0, d2 = data[2] ?? 0;
+  // (a data byte is seven bits — MIDI 1.0: one from 128 on is no data byte, the message broken)
+  if (d1 > 127 || d2 > 127) return null;
   const channel = status & 0x0f;
   switch (status & 0xf0) {
     case 0x90:

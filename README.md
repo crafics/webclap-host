@@ -40,8 +40,11 @@ tells (`told`, `output` for read-only params), and its page (`pageUri`, `pageSiz
 webview API, `clap.webview/3`). The host keeps CLAP's lifecycle and threading rules, whatever its caller asks.
 
 What it cannot pass on as CLAP asks, it refuses with an error instead of bending it: an event off the block's frames or
-out of time order (`events.h`: sorted in sample order), an event type or note expression it does not know, a transport
-before `activate`, the value of a param the plugin does not have. An input channel not given, or shorter than the
+out of time order (`events.h`: sorted in sample order), a note off CLAP's ranges (`events.h`: key 0..127, channel
+0..15 — -1 every one, but not on a note on —, velocity 0..1), an event type or note expression it does not know, a
+transport before `activate`, the value of a param the plugin does not have, a preset not as `presets()` gives it, any
+call after `destroy`. Param ids and values it passes on as given: what a plugin does with them is the plugin's.
+`latency` and `tail` are asked of an activated plugin only; `info()` also before. An input channel not given, or shorter than the
 block, is silence there.
 
 ## In an AudioWorklet
@@ -67,8 +70,9 @@ send({ type: 'load', module: bytes }); // the module's bytes (bundleOf(tarGz).mo
 send({ type: 'transport', playing: true, bpm: 120 });
 ```
 
-`loaded` says its name, notes, channels and page; events land on the next block; a plugin that fails is gone and says
-`failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
+`loaded` says its name, notes, channels and page; events land on the first frame of the next block (the main thread
+cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
+plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
 `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
 (`bundleOf(tarGz).files`) and show that one; how a host frames it is the host's.
 
@@ -99,7 +103,8 @@ const [left, right] = renderOffline(host, {
 });
 ```
 
-Block after block as a host plays it, each event on its frame — at one frame in the order given. The plugin is told
+Block after block as a host plays it, each event on its frame — the events sorted by their frame first (at one frame in
+the order given), where `process` takes them sorted. The plugin is told
 `clap.render` `CLAP_RENDER_OFFLINE` where it has it. An event outside the render is an error.
 
 As a WAV file — [`@faustwave/audio-file`](https://www.npmjs.com/package/@faustwave/audio-file), a package of its own:
