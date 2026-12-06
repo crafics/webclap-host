@@ -272,11 +272,22 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
 function inBlock(events: ClapEvent[], n: number): ClapEvent[] {
   let last = 0;
   for (const e of events) {
-    if (!(Number.isInteger(e.time) && e.time >= 0 && e.time < n)) throw new Error(`an event at frame ${e.time}, outside the block's 0..${n - 1}`);
+    if (!Number.isInteger(e.time)) throw new Error(`an event at frame ${e.time} — a frame is a whole number`);
+    if (!(e.time >= 0 && e.time < n)) throw new Error(`an event at frame ${e.time}, outside the block's 0..${n - 1}`);
+    if (e.type === 'on' || e.type === 'off' || e.type === 'choke') noteOf(e);
     if (e.time < last) throw new Error(`an event at frame ${e.time} after one at ${last} (events.h: sorted in sample order)`);
     last = e.time;
   }
   return events;
+}
+
+/** A note as events.h has it (clap_event_note): key 0..127 and channel 0..15 — -1 every one, except on a note on
+ *  ("A note-on event with a '-1' for port, channel or key is invalid") —, velocity 0..1. */
+function noteOf(e: { type: 'on' | 'off' | 'choke'; key: number; velocity?: number; channel?: number }): void {
+  const least = e.type === 'on' ? 0 : -1;
+  if (!(Number.isInteger(e.key) && e.key >= least && e.key <= 127)) throw new Error(`a note ${e.type} at key ${e.key} — CLAP's keys are ${least}..127 (events.h)`);
+  if (e.channel !== undefined && !(Number.isInteger(e.channel) && e.channel >= least && e.channel <= 15)) throw new Error(`a note ${e.type} on channel ${e.channel} — CLAP's channels are ${least}..15 (events.h)`);
+  if (e.velocity !== undefined && !(e.velocity >= 0 && e.velocity <= 1)) throw new Error(`a note ${e.type} at velocity ${e.velocity} — CLAP's velocity is 0..1 (events.h)`);
 }
 
 export class ClapHost {
@@ -379,6 +390,8 @@ export class ClapHost {
   private poolRoom = 0;
   private list = 0;
   private transport = 0;
+  /** Destroyed (plugin.h: nothing is called after destroy). */
+  private gone = false;
   private proc = 0;
   /** What the last activate took (its buffers, its event pool, its structs) — given back by the next one. */
   private activation: number[] = [];
@@ -814,6 +827,7 @@ export class ClapHost {
   }
   /** The transport is the activated one's (activate takes its room; before, there is none to write). */
   private transportReady(): void {
+    if (this.gone) throw new Error('transport after destroy');
     if (!this.active) throw new Error('transport before activate');
   }
   /** Each input channel's `n` frames from `from` into the plugin's buffer — what is not given (no channel, or one that
@@ -828,6 +842,7 @@ export class ClapHost {
   }
   /** Processing started when it is not (plugin.h: process only while active and processing) — before a block. */
   private startIfStopped(): void {
+    if (this.gone) throw new Error('process after destroy');
     if (!this.active) throw new Error('process before activate');
     if (!this.processing && !this.startProcessing()) throw new Error('start_processing failed');
   }
@@ -879,6 +894,8 @@ export class ClapHost {
     this.pluginReset();
   }
   destroy(): void {
+    if (this.gone) throw new Error('destroy after destroy');
+    this.gone = true;
     if (this.active) this.deactivate();
     if (this.guiMade) this.fn(this.u32(this.need(this.extension('clap.gui'), 'clap.gui') + 12))(this.plugin);
     this.pluginDestroy();
@@ -1335,6 +1352,9 @@ export class ClapHost {
   /** A preset loaded (clap.preset-load/2 from_location): one `presets()` found — whether the plugin took it; what it
    *  told the host of it is in `toldHost` (presetsLoaded, presetErrors). */
   loadPreset(preset: Pick<ClapPreset, 'location' | 'key'>): boolean {
+    const l = preset?.location;
+    if (!l || !Number.isInteger(l.kind) || (l.path !== null && typeof l.path !== 'string') || (preset.key !== null && typeof preset.key !== 'string'))
+      throw new Error("a preset is { location: { kind, path }, key } — one presets() found");
     const ext = this.need(this.extension('clap.preset-load/2'), 'clap.preset-load/2');
     const path = preset.location.path === null ? 0 : this.text(preset.location.path);
     const key = preset.key === null ? 0 : this.text(preset.key);
