@@ -66,7 +66,7 @@ node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
   if (e.data.type === 'loaded') send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.8 }] });
   if (e.data.type === 'failed') console.error(e.data.error);
 };
-send({ type: 'load', module: bytes }); // the module's bytes (bundleOf(tarGz).module) — compiled in the worklet
+send({ type: 'load', module: bytes }); // the module's bytes ((await bundleOf(tarGz)).module) — compiled in the worklet
 send({ type: 'transport', playing: true, bpm: 120 });
 ```
 
@@ -74,7 +74,7 @@ send({ type: 'transport', playing: true, bpm: 120 });
 cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
 plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
 `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
-(`bundleOf(tarGz).files`) and show that one; how a host frames it is the host's.
+(`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's.
 
 ## What a plugin is
 
