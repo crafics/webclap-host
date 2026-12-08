@@ -3,11 +3,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { bundleOf } from '../src/bundle.js';
 import type { WorkletMessage, WorkletReply } from '../src/workletMessages.js';
 
 const PLUGINS = path.join(import.meta.dirname, 'plugins/clack');
 const SYNTH = path.join(PLUGINS, 'clack_plugin_polysynth.wasm');
 const GAIN = path.join(PLUGINS, 'clack_plugin_gain.wasm');
+/** A note effect (FaustWave's, test/plugins/faustwave/up-a-third.dsp): key 60 in, key 64 out. */
+const THIRD = path.join(import.meta.dirname, 'plugins/faustwave/up-a-third.wclap.tar.gz');
 
 type Processor = { port: MessagePort; process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
 let Ctor: new () => Processor;
@@ -140,6 +143,70 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();
     expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+});
+
+/** Its pitch, roughly: how often it rises through zero. */
+const rises = (bs: Float32Array[]) => {
+  let n = 0;
+  let last = 0;
+  for (const b of bs) for (const v of b) {
+    if (last < 0 && v >= 0) n++;
+    last = v;
+  }
+  return n;
+};
+
+describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note effect, an instrument after it', () => {
+  /** The synth played directly: key `key`, `n` blocks — what the chain is held against. */
+  async function direct(key: number, n: number) {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key, velocity: 0.9 }] });
+    await w.settle();
+    const out = w.blocks(n);
+    w.close();
+    return out;
+  }
+
+  it('the instrument plays the notes it sends, in the same block: 60 in, the synth sounds 64; a key it sends nothing for, silence', async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    const w = made();
+    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
+    expect(await w.next('loaded')).toMatchObject({ type: 'loaded', name: 'Up a Third', audioOut: 0, instrument: expect.any(String) });
+    expect(peak(w.blocks(4))).toBe(0);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 61, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBe(0);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    // (the first block: the note effect sends on its block's last frame — the synth starts there)
+    const [first, ...rest] = w.blocks(201);
+    expect(peak([first])).toBeGreaterThan(0);
+    expect(peak(rest)).toBeGreaterThan(0.01);
+    const [up, root] = [rises(await direct(64, 200)), rises(await direct(60, 200))];
+    expect(Math.abs(rises(rest) - up)).toBeLessThanOrEqual(2);
+    expect(up - root).toBeGreaterThan(20);
+    expect(w.heard.some((m) => m.type === 'failed')).toBe(false);
+    w.close();
+  });
+
+  it('a chain notes cannot pass is refused at load, said, both gone: a plugin that sends none, an instrument that takes none', async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)), instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
+    expect(((await w.next('failed')) as { error: string }).error).toMatch(/sends no notes \(no note output port\)/);
+    // (gone: the gain plays no input through)
+    expect(peak(w.blocks(1, [new Float32Array(128).fill(0.5)]))).toBe(0);
+    w.heard.length = 0;
+    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(GAIN)) } });
+    expect(((await w.next('failed')) as { error: string }).error).toMatch(/takes no notes \(no note input port\) — it cannot play "Up a Third"'s/);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(4))).toBe(0);
+    expect(w.heard.some((m) => m.type === 'loaded')).toBe(false);
     w.close();
   });
 });
