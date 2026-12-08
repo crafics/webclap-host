@@ -6,8 +6,10 @@ import type { ClapEvent } from './host.js';
 
 /** What the main thread tells the worklet (`@faustwave/webclap-host/worklet`, processor `webclap-host`) over its port. */
 export type WorkletMessage =
-  /** The plugin to play from now on, as its module's bytes (the one before it goes) — answered `loaded` or `failed`. */
-  | { type: 'load'; module: Uint8Array<ArrayBuffer>; pluginId?: string }
+  /** The plugin to play from now on, as its module's bytes (the one before it goes) — answered `loaded` or `failed`.
+   *  `instrument`: one after it that plays the notes it sends, in the same block, and is what sounds (a note effect →
+   *  an instrument); the plugin must send notes (clap.note-ports, an output), the instrument take them. */
+  | { type: 'load'; module: Uint8Array<ArrayBuffer>; pluginId?: string; instrument?: { module: Uint8Array<ArrayBuffer>; pluginId?: string } }
   /** Events for the next block — each on its first frame (the main thread cannot know where a block begins). */
   | { type: 'events'; events: ClapEvent[] }
   /** The transport from the next block on: playing (a play begins at beat 0) or standing, at `bpm`. */
@@ -19,7 +21,7 @@ export type WorkletMessage =
 
 /** What the plugin says of itself once loaded: its name (its descriptor's), whether it takes notes (clap.note-ports),
  *  its channels of sound in and out (clap.audio-ports, the first port each), its page (clap.webview/3 get_uri,
- *  clap.gui get_size — null: none, or none it can say). */
+ *  clap.gui get_size — null: none, or none it can say); the instrument after it, when one was loaded: its name. */
 export interface WorkletLoaded {
   type: 'loaded';
   name: string;
@@ -27,6 +29,7 @@ export interface WorkletLoaded {
   audioIn: number;
   audioOut: number;
   page: { uri: string; width: number; height: number } | null;
+  instrument?: string;
 }
 
 /** What the worklet tells the main thread. */

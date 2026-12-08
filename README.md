@@ -76,6 +76,17 @@ plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPa
 `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
 (`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's.
 
+A note effect and an instrument after it — the notes the first sends (`sentNotes`) are the instrument's in the same
+block, and the instrument is what sounds; events, the transport and the page stay the first plugin's:
+
+```ts
+send({ type: 'load', module: arp, instrument: { module: synth } }); // loaded: …, instrument: the synth's name
+```
+
+The notes reach the instrument's first note port, in its dialect (CLAP's or MIDI, `dialectOf`). A chain notes cannot
+pass — a first plugin without a note output port or one that sends MIDI, an instrument without a note input port — is
+`failed` at load, and neither plays.
+
 ## What a plugin is
 
 ```ts
