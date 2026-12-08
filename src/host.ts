@@ -12,7 +12,7 @@
  * only wasm functions — so a few lines of wasm, written here as bytes, wrap the JavaScript ones.
  */
 
-import { CLAP_EVENT, writeExpression, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
+import { CLAP_CORE_SPACE, CLAP_EVENT, writeExpression, writeMidi, writeNote, writeParam, writeTransport } from './clapEvents.js';
 import { NOTE_EXPRESSION, type NoteExpression, type NotePort } from './notes.js';
 import { utf8Decode, utf8Encode } from './utf8.js';
 import { wasiImports } from './wasi.js';
@@ -83,6 +83,9 @@ export interface ClapTransport {
   tsigNum: number;
   tsigDenom: number;
 }
+
+/** A note event (on, off, choke) — of the host's or of a plugin's note output. */
+export type ClapNote = Extract<ClapEvent, { type: 'on' | 'off' | 'choke' }>;
 
 /** What the plugin told the host in a block or a flush: a value, or a gesture's begin or end. */
 export type ClapOut = { type: 'value'; id: number; value: number } | { type: 'begin' | 'end'; id: number };
@@ -337,6 +340,8 @@ export class ClapHost {
   readonly notes: boolean;
   /** Each note input port as it declares itself (clap.note-ports, input side), in its order. */
   readonly notePorts: NotePort[] = [];
+  /** Each note output port as it declares itself (clap.note-ports, output side), in its order. */
+  readonly noteOutPorts: NotePort[] = [];
   /** The plugin has a state (clap.state). */
   get hasState(): boolean {
     return !!this.stateExt;
@@ -376,6 +381,9 @@ export class ClapHost {
   /** Every event the plugin pushed in the last block (or since, outside one; until `pushed()`): its time, type and
    *  space (a testing host checks them). */
   private outRaw: { time: number; type: number; space: number }[] = [];
+  /** The notes the plugin sent in the last block (a note port's output — a note effect's, `notes()`), as a host passes
+   *  them on: the input events' shape (sentNotes). */
+  private outNotes: ClapNote[] = [];
   /** At most this many bytes a state stream moves in one call (0: all asked) — a host that reads or writes in pieces. */
   streamChunk = 0;
   private outList = 0;
@@ -427,7 +435,21 @@ export class ClapHost {
           const d = this.view();
           const type = d.getUint16(e + 10, true);
           const id = d.getUint32(e + 16, true);
-          this.outRaw.push({ time: d.getUint32(e + 4, true), type, space: d.getUint16(e + 8, true) });
+          const time = d.getUint32(e + 4, true);
+          const space = d.getUint16(e + 8, true);
+          this.outRaw.push({ time, type, space });
+          // a note on, off or choke (clap_event_note, events.h): its address and velocity as the host's own events carry them
+          if (space === CLAP_CORE_SPACE && (type === CLAP_EVENT.noteOn || type === CLAP_EVENT.noteOff || type === CLAP_EVENT.choke)) {
+            this.outNotes.push({
+              time,
+              type: type === CLAP_EVENT.noteOn ? 'on' : type === CLAP_EVENT.noteOff ? 'off' : 'choke',
+              key: d.getInt16(e + 24, true),
+              velocity: d.getFloat64(e + 32, true),
+              channel: d.getInt16(e + 22, true),
+              port: d.getInt16(e + 20, true),
+              noteId: d.getInt32(e + 16, true),
+            });
+          }
           if (type === 5 && this.readonlyIds.has(id)) this.outputValues.set(id, d.getFloat64(e + 40, true));
           else if (type === 5) this.tell({ type: 'value', id, value: d.getFloat64(e + 40, true) });
           else if (type === 7 || type === 8) this.tell({ type: type === 7 ? 'begin' : 'end', id });
@@ -635,6 +657,10 @@ export class ClapHost {
       const info = this.take(268);
       for (let i = 0; i < n; i++)
         if (this.fn(this.u32(notes + 4))(this.plugin, i, true, info)) this.notePorts.push({ supported: this.u32(info + 4), preferred: this.u32(info + 8) });
+      // …and every note output port's (a note effect's: what it sends, sentNotes)
+      const m = this.fn(this.u32(notes))(this.plugin, false);
+      for (let i = 0; i < m; i++)
+        if (this.fn(this.u32(notes + 4))(this.plugin, i, false, info)) this.noteOutPorts.push({ supported: this.u32(info + 4), preferred: this.u32(info + 8) });
       this.give(info);
     }
     this.notes = this.notePorts.length > 0;
@@ -855,6 +881,7 @@ export class ClapHost {
   private callProcess(): number {
     if (!this.processing) throw new Error('process while not processing');
     this.outRaw = [];
+    this.outNotes = [];
     const d = this.view();
     d.setBigInt64(this.proc, this.steady, true);
     const status = this.audio(() => this.fn(this.u32(this.plugin + PLUGIN.process))(this.plugin, this.proc));
@@ -954,6 +981,13 @@ export class ClapHost {
   pushed(): { time: number; type: number; space: number }[] {
     const out = this.outRaw;
     this.outRaw = [];
+    return out;
+  }
+  /** The notes the plugin sent in the last block (its note output port's — a note effect's), in its order: the shape
+   *  `process` takes, so a host hands them to the plugin after it — taken. */
+  sentNotes(): ClapNote[] {
+    const out = this.outNotes;
+    this.outNotes = [];
     return out;
   }
   /** The transport the next blocks are given, whole (clap_event_transport); null: none — a free-running host. */
