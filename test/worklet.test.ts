@@ -2,8 +2,9 @@
 // sampleRate) made here, the processor driven block by block as the audio thread drives it, its port a MessageChannel's.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { bundleOf } from '../src/bundle.js';
+import { ClapHost } from '../src/host.js';
 import type { WorkletMessage, WorkletReply } from '../src/workletMessages.js';
 
 const PLUGINS = path.join(import.meta.dirname, 'plugins/clack');
@@ -224,8 +225,12 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     await w.settle();
     expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
     w.heard.length = 0;
+    // (the one before destroyed — once, and only it: the plugin plays on)
+    const destroyed = vi.spyOn(ClapHost.prototype, 'destroy');
     w.send({ type: 'instrument', module: new Uint8Array(readFileSync(SYNTH)) });
     expect(await w.next('loaded')).toMatchObject({ name: 'Up a Third', instrument: expect.any(String) });
+    expect(destroyed).toHaveBeenCalledTimes(1);
+    destroyed.mockRestore();
     // (its note, still held, was the one before's: gone with it)
     expect(peak(w.blocks(4))).toBe(0);
     w.send({ type: 'events', events: [{ time: 0, type: 'off', key: 60, velocity: 0 }] });
@@ -247,9 +252,13 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
     await w.next('loaded');
     w.heard.length = 0;
+    // (the refused one made — the gain — destroyed; bytes that are no plugin make none)
+    const destroyed = vi.spyOn(ClapHost.prototype, 'destroy');
     w.send({ type: 'instrument', module: new Uint8Array(readFileSync(GAIN)) });
     w.send({ type: 'instrument', module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
     await w.settle();
+    expect(destroyed).toHaveBeenCalledTimes(1);
+    destroyed.mockRestore();
     const refused = w.heard.filter((m) => m.type === 'refused') as { error: string }[];
     expect(refused).toHaveLength(2);
     expect(refused[0].error).toMatch(/takes no notes \(no note input port\)/);
