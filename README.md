@@ -81,6 +81,7 @@ block, and the instrument is what sounds; events, the transport and the page sta
 
 ```ts
 send({ type: 'load', module: arp, instrument: { module: synth } }); // loaded: …, instrument: the synth's name
+send({ type: 'instrument', module: other }); // another after it — the arp plays on as it is; loaded, or refused
 ```
 
 The notes reach the instrument's first note port, in its dialect (CLAP's or MIDI, `dialectOf`). A chain notes cannot

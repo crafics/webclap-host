@@ -10,6 +10,9 @@ export type WorkletMessage =
    *  `instrument`: one after it that plays the notes it sends, in the same block, and is what sounds (a note effect →
    *  an instrument); the plugin must send notes (clap.note-ports, an output), the instrument take them. */
   | { type: 'load'; module: Uint8Array<ArrayBuffer>; pluginId?: string; instrument?: { module: Uint8Array<ArrayBuffer>; pluginId?: string } }
+  /** Another instrument after the plugin (one loaded with one): the plugin plays on as it is — answered `loaded`, or
+   *  `refused` (the instrument before plays on). */
+  | { type: 'instrument'; module: Uint8Array<ArrayBuffer>; pluginId?: string }
   /** Events for the next block — each on its first frame (the main thread cannot know where a block begins). */
   | { type: 'events'; events: ClapEvent[] }
   /** The transport from the next block on: playing (a play begins at beat 0) or standing, at `bpm`. */
