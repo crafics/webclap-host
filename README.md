@@ -83,7 +83,8 @@ block, and the instrument is what sounds; events, the transport and the page sta
 send({ type: 'load', module: arp, instrument: { module: synth } }); // loaded: …, instrument: the synth's name
 ```
 
-A chain notes cannot pass — a first plugin without a note output port, an instrument without a note input port — is
+The notes reach the instrument's first note port, in its dialect (CLAP's or MIDI, `dialectOf`). A chain notes cannot
+pass — a first plugin without a note output port or one that sends MIDI, an instrument without a note input port — is
 `failed` at load, and neither plays.
 
 ## What a plugin is

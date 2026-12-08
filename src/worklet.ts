@@ -13,6 +13,7 @@
  * events, the transport and the page are the first plugin's, the transport the instrument's too.
  */
 import { ClapHost, inBlock, type ClapEvent } from './host.js';
+import { dialectOf, inDialect } from './notes.js';
 import type { WorkletLoaded, WorkletMessage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
@@ -26,8 +27,9 @@ const BLOCK = 128;
 
 class WebClapHostProcessor extends AudioWorkletProcessor {
   private host: ClapHost | null = null;
-  /** The instrument after it, playing its notes — what sounds then. */
+  /** The instrument after it, playing its notes — what sounds then — and the dialect its first note port takes. */
   private instrument: ClapHost | null = null;
+  private dialect: 'clap' | 'midi' = 'clap';
   private events: ClapEvent[] = [];
   private playing = false;
   private bpm = 120;
@@ -48,6 +50,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       this.drop();
       try {
         const host = ClapHost.of(new WebAssembly.Module(m.module), m.pluginId);
+        // (its own from here: one that fails to start is destroyed with the rest)
+        this.host = host;
         host.activate(sampleRate, BLOCK);
         host.startProcessing();
         this.beat = 0;
@@ -56,13 +60,19 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
           this.tell({ type: 'resize', width, height });
           return true;
         };
-        this.host = host;
         if (m.instrument) {
-          // (a chain only where notes can pass: refused at load, not a silence found while playing)
-          if (!host.noteOutPorts.length) throw new Error(`"${host.descriptor.name}" sends no notes (no note output port) — an instrument after it would hear none`);
+          // (a chain only where notes can pass: refused at load, not a silence found while playing — sentNotes reads
+          // CLAP's note events, so the first plugin's note output port is of CLAP's dialect (note-ports.h))
+          const out = host.noteOutPorts[0];
+          if (!out) throw new Error(`"${host.descriptor.name}" sends no notes (no note output port) — an instrument after it would hear none`);
+          if (dialectOf(out) !== 'clap') throw new Error(`"${host.descriptor.name}" sends its notes as MIDI — this host passes CLAP's note events on`);
           const instrument = ClapHost.of(new WebAssembly.Module(m.instrument.module), m.instrument.pluginId);
           this.instrument = instrument;
-          if (!instrument.notes) throw new Error(`"${instrument.descriptor.name}" takes no notes (no note input port) — it cannot play "${host.descriptor.name}"'s`);
+          const port = instrument.notePorts[0];
+          if (!port) throw new Error(`"${instrument.descriptor.name}" takes no notes (no note input port) — it cannot play "${host.descriptor.name}"'s`);
+          const dialect = dialectOf(port);
+          if (!dialect) throw new Error(`"${instrument.descriptor.name}" takes notes neither as CLAP's nor as MIDI — it cannot play "${host.descriptor.name}"'s`);
+          this.dialect = dialect;
           instrument.activate(sampleRate, BLOCK);
           instrument.startProcessing();
         }
@@ -140,8 +150,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       this.instrument?.setTransport(this.playing, this.bpm, this.beat);
       if (this.playing) this.beat += (BLOCK * this.bpm) / (60 * sampleRate);
       let played = host.process(events, ins);
-      // (its notes, this block's, to the instrument after it — which sounds)
-      if (this.instrument) played = this.instrument.process(host.sentNotes());
+      // (its notes, this block's, to the instrument after it — on its first note port, in its dialect — which sounds)
+      if (this.instrument) played = this.instrument.process(inDialect(host.sentNotes().map((n) => ({ ...n, port: 0 })), this.dialect));
       for (let c = 0; c < out.length; c++) out[c].set(played[c] ?? played[0] ?? new Float32Array(BLOCK));
       this.tellPage();
     } catch (err) {

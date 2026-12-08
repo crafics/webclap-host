@@ -189,11 +189,16 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     const [up, root] = [rises(await direct(64, 200)), rises(await direct(60, 200))];
     expect(Math.abs(rises(rest) - up)).toBeLessThanOrEqual(2);
     expect(up - root).toBeGreaterThan(20);
+    // (its off, the off: 60 let go, the synth's 64 dies away)
+    w.send({ type: 'events', events: [{ time: 0, type: 'off', key: 60, velocity: 0 }] });
+    await w.settle();
+    w.blocks(400);
+    expect(peak(w.blocks(8))).toBe(0);
     expect(w.heard.some((m) => m.type === 'failed')).toBe(false);
     w.close();
   });
 
-  it('a chain notes cannot pass is refused at load, said, both gone: a plugin that sends none, an instrument that takes none', async () => {
+  it('a chain notes cannot pass is refused at load and said — a plugin that sends none, an instrument that takes none — and what was loaded goes', async () => {
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
     w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)), instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
