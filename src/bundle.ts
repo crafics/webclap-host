@@ -38,10 +38,30 @@ export function untar(bytes: Uint8Array): BundleFiles {
   return new Map([...raw].map(([p, b]) => [p.slice(top.length + 1), b]));
 }
 
-/** gzip undone (DecompressionStream: in browsers, workers and Node). */
-export async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/** The most a bundle unpacks to (as FaustWave's player takes a build's file): a gzip that would grow past it — a few
+ *  megabytes can unpack to gigabytes — is refused before it fills the memory. */
+export const MAX_BUNDLE_BYTES = 100 * 1024 * 1024;
+
+/** gzip undone (DecompressionStream: in browsers, workers and Node) — refused past `max` bytes. */
+export async function gunzip(bytes: Uint8Array, max = MAX_BUNDLE_BYTES): Promise<Uint8Array> {
+  const reader = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    size += r.value.length;
+    if (size > max) {
+      await reader.cancel();
+      throw new Error(`the bundle unpacks to more than ${max} bytes`);
+    }
+    chunks.push(r.value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
 }
 
 /** A bundle's `.tar.gz` read: its module's bytes and its files. */
