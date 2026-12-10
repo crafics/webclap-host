@@ -78,7 +78,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       // (at the place after its last: one added at its end)
       const at = m.at;
       if (!Number.isInteger(at) || at < 1 || at > this.chain.length)
-        return this.tell({ type: 'refused', error: `no place ${at} after the plugin loaded in the chain — load the chain with it` });
+        return this.tell({ type: 'refused', to: 'swap', error: `no place ${at} after the plugin loaded in the chain — load the chain with it` });
       let next: ClapHost | null = null;
       let links: Link[];
       try {
@@ -89,39 +89,44 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       } catch (err) {
         // (the new one, if it was made — never the one before)
         destroyed(next);
-        return this.tell({ type: 'refused', error: messageOf(err) });
+        return this.tell({ type: 'refused', to: 'swap', error: messageOf(err) });
       }
       destroyed(this.chain[at] ?? null);
+      // (what the one swapped out passed the one after it ends there: a note it began would ring on)
+      const cut = this.links[at];
       this.chain[at] = next;
       this.links.splice(at - 1, links.length, ...links);
       this.events[at] = [];
+      this.silenced(at + 1, cut);
       this.tellLoaded();
     } else if (m.type === 'remove') {
       // the plugin at that place goes — the one before passes what it sends to the one after it, or it is refused
       const at = m.at;
       if (!Number.isInteger(at) || at < 1 || at >= this.chain.length)
-        return this.tell({ type: 'refused', error: `no plugin after the one loaded at place ${at} of the chain` });
+        return this.tell({ type: 'refused', to: 'remove', error: `no plugin after the one loaded at place ${at} of the chain` });
       let link: Link | null = null;
       try {
         if (at + 1 < this.chain.length) link = linkOf(this.chain[at - 1], this.chain[at + 1]);
       } catch (err) {
-        return this.tell({ type: 'refused', error: messageOf(err) });
+        return this.tell({ type: 'refused', to: 'remove', error: messageOf(err) });
       }
       destroyed(this.chain[at]);
+      const cut = this.links[at];
       this.chain.splice(at, 1);
       this.events.splice(at, 1);
       this.links.splice(at - 1, 2, ...(link ? [link] : []));
+      this.silenced(at, cut);
       this.tellLoaded();
     } else if (m.type === 'events') {
       const at = m.at ?? 0;
       if (at !== 0 && !(Number.isInteger(at) && at > 0 && at < this.chain.length))
-        return this.tell({ type: 'refused', error: `no plugin at place ${at} of the chain` });
+        return this.tell({ type: 'refused', to: 'events', error: `no plugin at place ${at} of the chain` });
       // (refused here, before a block: a wrong event of the caller's is not the plugin failing)
       const events = m.events.map((e) => ({ ...e, time: 0 }));
       try {
         inBlock(events, BLOCK);
       } catch (err) {
-        this.tell({ type: 'refused', error: messageOf(err) });
+        this.tell({ type: 'refused', to: 'events', error: messageOf(err) });
         return;
       }
       (this.events[at] ??= []).push(...events);
@@ -131,7 +136,17 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       this.bpm = m.bpm;
     } else if (m.type === 'fromPage') {
       // (between two blocks, as every call of the plugin's main thread here — its answer goes to the page at once)
-      this.chain[m.at ?? 0]?.fromPage(new Uint8Array(m.bytes));
+      const at = m.at ?? 0;
+      const host = Number.isInteger(at) ? this.chain[at] : undefined;
+      if (!host) return this.tell({ type: 'refused', to: 'fromPage', error: `no plugin at place ${at} of the chain` });
+      if (!host.page) return this.tell({ type: 'refused', to: 'fromPage', error: `"${host.descriptor.name}" has no page (clap.webview/3)` });
+      try {
+        host.fromPage(new Uint8Array(m.bytes));
+      } catch (err) {
+        // (the plugin failed in its own code: gone with its chain, as one that fails while playing)
+        this.drop();
+        return this.tell({ type: 'failed', error: messageOf(err) });
+      }
       this.tellPage();
     } else if (m.type === 'stop') {
       this.drop();
@@ -149,13 +164,23 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     return host;
   }
 
-  /** Its page's window is the main thread's: a size the plugin asks for is taken and said there, with its place now. */
+  /** Its page's window is the main thread's: a size the plugin asks for is taken and said there, with its place now —
+   *  one not in the chain (yet: being made) is refused it. */
   private sized(host: ClapHost): ClapHost {
     host.onResize = (width, height) => {
-      this.tell({ type: 'resize', width, height, at: this.chain.indexOf(host) });
+      const at = this.chain.indexOf(host);
+      if (at < 0) return false;
+      this.tell({ type: 'resize', width, height, at });
       return true;
     };
     return host;
+  }
+
+  /** The notes the plugin at `at` was passed over `link` ended — every one, in its dialect (a wildcard note off:
+   *  events.h; MIDI's All Notes Off): the one passing them is gone or another, and a note it began would ring on. */
+  private silenced(at: number, link: Link | undefined): void {
+    if (!link?.notes || at >= this.chain.length) return;
+    this.events[at].push(...inDialect([{ time: 0, type: 'off', key: -1, channel: -1, port: 0 }], link.notes));
   }
 
   private tellLoaded(): void {

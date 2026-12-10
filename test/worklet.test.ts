@@ -112,8 +112,8 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     w.send({ type: 'events', events: [{ time: 0, type: 'bogus' } as never] });
     await w.settle();
     expect(w.heard.filter((m) => m.type === 'refused')).toEqual([
-      { type: 'refused', error: "a note on at velocity 100 — CLAP's velocity is 0..1 (events.h)" },
-      { type: 'refused', error: 'an event of type bogus' },
+      { type: 'refused', to: 'events', error: "a note on at velocity 100 — CLAP's velocity is 0..1 (events.h)" },
+      { type: 'refused', to: 'events', error: 'an event of type bogus' },
     ]);
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();
@@ -248,7 +248,7 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     const w = made();
     w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(SYNTH)) });
     await w.settle();
-    expect(w.heard).toEqual([{ type: 'refused', error: 'no place 1 after the plugin loaded in the chain — load the chain with it' }]);
+    expect(w.heard).toEqual([{ type: 'refused', to: 'swap', error: 'no place 1 after the plugin loaded in the chain — load the chain with it' }]);
     w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
     await w.next('loaded');
     w.heard.length = 0;
@@ -378,7 +378,7 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a plugin 
     w.heard.length = 0;
     w.send({ type: 'remove', at: 2 });
     await w.settle();
-    expect(w.heard).toEqual([{ type: 'refused', error: 'no plugin after the one loaded at place 2 of the chain' }]);
+    expect(w.heard).toEqual([{ type: 'refused', to: 'remove', error: 'no plugin after the one loaded at place 2 of the chain' }]);
     w.close();
   });
 });
@@ -401,6 +401,60 @@ describe.skipIf(!existsSync(SYNTH))('the worklet: the pages of a chain', () => {
     w.send({ type: 'fromPage', bytes: new Uint8Array([0]).buffer });
     await w.next('toPage');
     expect(w.heard.filter((m) => m.type === 'toPage').map((m) => (m as { at: number }).at)).toEqual([0]);
+    w.close();
+  });
+});
+
+describe.skipIf(!existsSync(SYNTH))('the worklet: what a cut in the chain leaves', () => {
+  /** Up a Third twice, then the synth: key 60 given the second one sounds 64 in the synth. */
+  async function sounding(w: ReturnType<typeof made>) {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    w.send({ type: 'load', module, after: [{ module }, { module: new Uint8Array(readFileSync(SYNTH)) }] });
+    await w.next('loaded');
+    w.heard.length = 0;
+    w.send({ type: 'events', at: 1, events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    return module;
+  }
+
+  it('a note effect taken out while its note sounds: the instrument after it is told every note off — it rings no more', async () => {
+    const w = made();
+    await sounding(w);
+    w.send({ type: 'remove', at: 1 });
+    await w.next('loaded');
+    w.blocks(400);
+    expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+
+  it('a note effect swapped for another while its note sounds: the same — the instrument rings no more', async () => {
+    const w = made();
+    const module = await sounding(w);
+    w.send({ type: 'swap', at: 1, module });
+    await w.next('loaded');
+    w.blocks(400);
+    expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+});
+
+describe.skipIf(!existsSync(SYNTH))("the worklet: a page's message no plugin there takes", () => {
+  it('a place the chain has not, a plugin without a page: refused, said with what it answers — the chain plays on', async () => {
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    w.heard.length = 0;
+    w.send({ type: 'fromPage', at: 3, bytes: new Uint8Array([0]).buffer });
+    w.send({ type: 'fromPage', bytes: new Uint8Array([0]).buffer });
+    await w.settle();
+    expect(w.heard).toEqual([
+      { type: 'refused', to: 'fromPage', error: 'no plugin at place 3 of the chain' },
+      { type: 'refused', to: 'fromPage', error: '"Clack PolySynth Example" has no page (clap.webview/3)' },
+    ]);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
     w.close();
   });
 });

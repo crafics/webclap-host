@@ -73,17 +73,24 @@ send({ type: 'transport', playing: true, bpm: 120 });
 
 `loaded` says its name, notes, channels and page; events land on the first frame of the next block (the main thread
 cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
-plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
-`resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
-(`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's.
+plugin plays on); a plugin that fails is gone and says `failed`. A refusal names the message it answers (`to`: `swap`,
+`remove`, `events`, `fromPage`) — a request waiting for its `loaded` takes only its own. Events are passed as they are
+given: in the dialect of the plugin they are for (`inDialect`). Its page: `toPage` carries what the plugin sends it,
+`fromPage` what it sends back (clap.webview/3, bytes); `resize` the size it asks for. Where the page is in the bundle:
+`pagePath(page.uri)` — serve the bundle's files (`(await bundleOf(tarGz)).files`) and show that one; how a host frames
+it is the host's (they are the plugin's: never on an origin of anything trusted).
 
 A chain — the plugins after the first, in order, each played in the same block, one node however long the chain: each
 passes the next what it sends and the next takes, its notes (`sentNotes`, on the next one's first note port, in its
-dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. The transport is every
-plugin's, the page the first one's; events go to the first, or to the plugin at place `at`:
+dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. Of a note effect's notes the
+link passes on, off and choke (its expressions and MIDI it sends are not). The transport is every plugin's; events go
+to the first, or to the plugin at place `at`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the
+place of the plugin they are for or from (`at`, 0 the first). Places are where the plugins stand when the message
+arrives: one sent before the `loaded` of a swap or a remove is answered reaches the plugin then at that place.
+A plugin swapped or taken out ends the notes it passed the one after it (every note off, in that one's dialect).
 
 ```ts
-send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: their names
+send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: [{ name, page }, …]
 send({ type: 'events', at: 2, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's
 send({ type: 'swap', at: 1, module: other }); // another instrument — the others play on as they are; loaded, or refused
 send({ type: 'swap', at: 3, module: delay }); // the place after the last: added at the end

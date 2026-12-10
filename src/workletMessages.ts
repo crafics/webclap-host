@@ -60,8 +60,8 @@ export type WorkletReply =
   | { type: 'failed'; error: string }
   /** What a plugin sends its page (clap.webview/3 send): the bytes, for the page — of the plugin at place `at`. */
   | { type: 'toPage'; bytes: ArrayBuffer; at: number }
-  /** A message the worklet does not pass on (events off CLAP's ranges or of no known type, a swap that cannot be): why
-   *  — the chain plays on. */
-  | { type: 'refused'; error: string }
+  /** A message the worklet does not pass on (events off CLAP's ranges or of no known type, a swap that cannot be, a page's
+   *  message no plugin there takes): why, and the type of the message it answers (`to`) — the chain plays on. */
+  | { type: 'refused'; to: 'swap' | 'remove' | 'events' | 'fromPage'; error: string }
   /** The size a plugin asks for its page (clap.gui request_resize — taken) — the plugin at place `at`. */
   | { type: 'resize'; width: number; height: number; at: number };
