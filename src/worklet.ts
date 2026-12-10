@@ -176,11 +176,13 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     return host;
   }
 
-  /** The notes the plugin at `at` was passed over `link` ended — every one, in its dialect (a wildcard note off:
-   *  events.h; MIDI's All Notes Off): the one passing them is gone or another, and a note it began would ring on. */
+  /** Every note of the plugin at `at` ended — it was passed them over `link` — and of each after it that takes notes
+   *  on from it, in its dialect (a wildcard note off: events.h; MIDI's All Notes Off): the one passing them is gone or
+   *  another, and a note it began would ring on (a note effect between need not pass a wildcard on). Notes the main
+   *  thread gave them end too. */
   private silenced(at: number, link: Link | undefined): void {
-    if (!link?.notes || at >= this.chain.length) return;
-    this.events[at].push(...inDialect([{ time: 0, type: 'off', key: -1, channel: -1, port: 0 }], link.notes));
+    for (let l = link; l?.notes && at < this.chain.length; l = this.links[at], at++)
+      this.events[at].push(...inDialect([{ time: 0, type: 'off', key: -1, channel: -1, port: 0 }], l.notes));
   }
 
   private tellLoaded(): void {

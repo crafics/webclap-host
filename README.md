@@ -87,7 +87,8 @@ link passes on, off and choke (its expressions and MIDI it sends are not). The t
 to the first, or to the plugin at place `at`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the
 place of the plugin they are for or from (`at`, 0 the first). Places are where the plugins stand when the message
 arrives: one sent before the `loaded` of a swap or a remove is answered reaches the plugin then at that place.
-A plugin swapped or taken out ends the notes it passed the one after it (every note off, in that one's dialect).
+A plugin swapped or taken out ends every note of the ones after it that it passed notes to, the main thread's too
+(every note off, in each one's dialect).
 
 ```ts
 send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: [{ name, page }, …]

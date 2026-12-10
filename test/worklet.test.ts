@@ -428,6 +428,24 @@ describe.skipIf(!existsSync(SYNTH))('the worklet: what a cut in the chain leaves
     w.close();
   });
 
+  it('a note effect taken out before another: every one after it ends its notes — the instrument at the end rings no more', async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    const w = made();
+    w.send({ type: 'load', module, after: [{ module }, { module }, { module: new Uint8Array(readFileSync(SYNTH)) }] });
+    await w.next('loaded');
+    // (key 60 given the third one: the synth sounds 64)
+    w.send({ type: 'events', at: 2, events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    // (its answer, not the load's)
+    w.heard.length = 0;
+    w.send({ type: 'remove', at: 1 });
+    await w.next('loaded');
+    w.blocks(400);
+    expect(peak(w.blocks(8))).toBe(0);
+    w.close();
+  });
+
   it('a note effect swapped for another while its note sounds: the same — the instrument rings no more', async () => {
     const w = made();
     const module = await sounding(w);
