@@ -19,8 +19,12 @@ export type WorkletMessage =
    *  → an effect: notes, then sound). */
   | ({ type: 'load'; after?: ChainPlugin[] } & ChainPlugin)
   /** Another plugin at place `at` of the chain (1: the first after the plugin; the plugin itself is not swapped — it is
-   *  loaded): the others play on as they are — answered `loaded`, or `refused` (the one before plays on). */
+   *  loaded; the place after the last: one added at its end): the others play on as they are — answered `loaded`, or
+   *  `refused` (the one before plays on). */
   | ({ type: 'swap'; at: number } & ChainPlugin)
+  /** The plugin at place `at` of the chain goes (1: the first after the plugin), the one before it passing what it
+   *  sends to the one after it — answered `loaded`, or `refused` when that one would hear nothing (it stays). */
+  | { type: 'remove'; at: number }
   /** Events for the next block — each on its first frame (the main thread cannot know where a block begins) — for the
    *  plugin at place `at` of the chain (0, the plugin loaded, when none is given). */
   | { type: 'events'; events: ClapEvent[]; at?: number }

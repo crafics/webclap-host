@@ -86,6 +86,8 @@ plugin's, the page the first one's; events go to the first, or to the plugin at 
 send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: their names
 send({ type: 'events', at: 2, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's
 send({ type: 'swap', at: 1, module: other }); // another instrument — the others play on as they are; loaded, or refused
+send({ type: 'swap', at: 3, module: delay }); // the place after the last: added at the end
+send({ type: 'remove', at: 3 }); // taken out again — the one before passes on to the one after, or refused
 ```
 
 A chain where a plugin passes the next nothing it takes — an effect before an instrument, a note effect that sends MIDI,

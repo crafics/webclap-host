@@ -79,9 +79,10 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     } else if (m.type === 'swap') {
       // another plugin at that place — the others play on as they are; one that cannot be is refused, the one before
       // plays on
+      // (at the place after its last: one added at its end)
       const at = m.at;
-      if (!Number.isInteger(at) || at < 1 || at >= this.chain.length)
-        return this.tell({ type: 'refused', error: `no plugin after the one loaded at place ${at} of the chain — load the chain with it` });
+      if (!Number.isInteger(at) || at < 1 || at > this.chain.length)
+        return this.tell({ type: 'refused', error: `no place ${at} after the plugin loaded in the chain — load the chain with it` });
       let next: ClapHost | null = null;
       let links: Link[];
       try {
@@ -94,10 +95,26 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         destroyed(next);
         return this.tell({ type: 'refused', error: messageOf(err) });
       }
-      destroyed(this.chain[at]);
+      destroyed(this.chain[at] ?? null);
       this.chain[at] = next;
       this.links.splice(at - 1, links.length, ...links);
       this.events[at] = [];
+      this.tellLoaded();
+    } else if (m.type === 'remove') {
+      // the plugin at that place goes — the one before passes what it sends to the one after it, or it is refused
+      const at = m.at;
+      if (!Number.isInteger(at) || at < 1 || at >= this.chain.length)
+        return this.tell({ type: 'refused', error: `no plugin after the one loaded at place ${at} of the chain` });
+      let link: Link | null = null;
+      try {
+        if (at + 1 < this.chain.length) link = linkOf(this.chain[at - 1], this.chain[at + 1]);
+      } catch (err) {
+        return this.tell({ type: 'refused', error: messageOf(err) });
+      }
+      destroyed(this.chain[at]);
+      this.chain.splice(at, 1);
+      this.events.splice(at, 1);
+      this.links.splice(at - 1, 2, ...(link ? [link] : []));
       this.tellLoaded();
     } else if (m.type === 'events') {
       const at = m.at ?? 0;
