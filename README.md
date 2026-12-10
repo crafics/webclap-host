@@ -65,37 +65,41 @@ node.connect(ctx.destination);
 const send = (m: WorkletMessage) => node.port.postMessage(m);
 node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
   if (e.data.type === 'loaded') send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.8 }] });
-  if (e.data.type === 'failed') console.error(e.data.error);
+  if (e.data.type === 'failed' || e.data.type === 'stopped') console.error(e.data.error);
 };
-send({ type: 'load', module: bytes }); // the module's bytes ((await bundleOf(tarGz)).module) — compiled in the worklet
+send({ type: 'load', id: 1, module: bytes }); // the module's bytes ((await bundleOf(tarGz)).module) — compiled in the worklet
 send({ type: 'transport', playing: true, bpm: 120 });
 ```
 
-`loaded` says its name, notes, channels and page; events land on the first frame of the next block (the main thread
-cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
-plugin plays on); a plugin that fails is gone and says `failed`. A refusal names the message it answers (`to`: `swap`,
-`remove`, `events`, `fromPage`) — a request waiting for its `loaded` takes only its own. Events are passed as they are
-given: in the dialect of the plugin they are for (`inDialect`). Its page: `toPage` carries what the plugin sends it,
-`fromPage` what it sends back (clap.webview/3, bytes); `resize` the size it asks for. Where the page is in the bundle:
-`pagePath(page.uri)` — serve the bundle's files (`(await bundleOf(tarGz)).files`) and show that one; how a host frames
-it is the host's (they are the plugin's: never on an origin of anything trusted).
+A request — `load`, `swap`, `remove` — carries an `id` of the caller's, and its answer the same `id` (as WebCLAP's
+reference host answers its requests): `loaded`, or `failed` (a load) or `refused` (a swap, a remove). `loaded` says
+its key, name, notes, channels and page; events land on the first frame of the next block (the main thread cannot know
+where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges, events with
+nothing loaded and a transport off its range (no tempo above 0 bpm) are `refused` (the plugin plays on). A plugin that
+fails while playing is gone with its chain and says `stopped` — its name and why; that answers no request. A plugin
+whose start_processing says no is not taken: a load `failed`, a swap `refused` (plugin.h's process is for a plugin
+processing). A refusal names the message it answers (`to`). Events are passed as they are given: in the dialect of the
+plugin they are for (`inDialect`). Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back
+(clap.webview/3, bytes); `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve
+the bundle's files (`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's (they are the
+plugin's: never on an origin of anything trusted).
 
 A chain — the plugins after the first, in order, each played in the same block, one node however long the chain: each
 passes the next what it sends and the next takes, its notes (`sentNotes`, on the next one's first note port, in its
 dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. Of a note effect's notes the
-link passes on, off and choke (its expressions and MIDI it sends are not). The transport is every plugin's; events go
-to the first, or to the plugin at place `at`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the
-place of the plugin they are for or from (`at`, 0 the first). Places are where the plugins stand when the message
-arrives: one sent before the `loaded` of a swap or a remove is answered reaches the plugin then at that place.
+link passes on, off and choke (its expressions and MIDI it sends are not). The transport is every plugin's (process.h:
+each process call's). Each plugin has a `key`, said in `loaded` and its own while others come and go: events go to the
+first, or to the plugin with `key`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the key of
+the plugin they are for or from. A message for a plugin no longer there is `refused`: it never reaches another one.
 A plugin swapped or taken out ends every note of the ones after it that it passed notes to, the main thread's too
-(every note off, in each one's dialect).
+(every note off, in each one's dialect: a wildcard NOTE_OFF — events.h —, MIDI's All Notes Off).
 
 ```ts
-send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: [{ name, page }, …]
-send({ type: 'events', at: 2, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's
-send({ type: 'swap', at: 1, module: other }); // another instrument — the others play on as they are; loaded, or refused
-send({ type: 'swap', at: 3, module: delay }); // the place after the last: added at the end
-send({ type: 'remove', at: 3 }); // taken out again — the one before passes on to the one after, or refused
+send({ type: 'load', id: 1, module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: key, …, after: [{ key, name, page }, …]
+send({ type: 'events', key: reverb, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's (its key from loaded)
+send({ type: 'swap', id: 2, key: synth, module: other }); // another instrument — the others play on as they are; loaded, or refused
+send({ type: 'swap', id: 3, module: delay }); // no key: added at the end
+send({ type: 'remove', id: 4, key: delay }); // taken out again — the one before passes on to the one after, or refused
 ```
 
 A chain where a plugin passes the next nothing it takes — an effect before an instrument, a note effect that sends MIDI,

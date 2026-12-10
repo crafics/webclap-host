@@ -350,7 +350,7 @@ export class ClapHost {
   /** The plugin offers a page (clap.gui with the webview API, clap.webview/3). */
   readonly page: boolean;
   /** What the plugin sent its page (clap.webview/3 send), in order. */
-  readonly toPage: Uint8Array[] = [];
+  readonly toPage: Uint8Array<ArrayBuffer>[] = [];
   /** How often the plugin asked for a flush (clap.params request_flush). */
   flushesAsked = 0;
   /** How often the plugin said its values changed (clap.params rescan, CLAP_PARAM_RESCAN_VALUES) — after a state loaded. */
