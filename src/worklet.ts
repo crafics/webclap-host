@@ -3,18 +3,19 @@
  * SPDX-License-Identifier: MIT
  */
 /**
- * One plugin played in an AudioWorklet: the module (`@faustwave/webclap-host/worklet`) registers the processor
- * `webclap-host`. The main thread loads a plugin into it, sends events, the transport and its page's messages, and hears
- * what it says (`WorkletMessage`, `WorkletReply`). A block of the worklet is a block of the plugin; the transport's beat
- * is counted here, block by block in samples. Its first audio input is the plugin's input (a mono source feeds every
- * channel), its first output the plugin's output. The page's messages reach the plugin between two blocks, what it sends
- * its page goes out after each — as a WebCLAP host carries them (clap.webview/3, bytes both ways). An instrument loaded
- * after it plays the notes it sends (a note effect's, sentNotes) in the same block, and is what sounds; the main thread's
- * events, the transport and the page are the first plugin's, the transport the instrument's too.
+ * A chain of plugins played in an AudioWorklet: the module (`@faustwave/webclap-host/worklet`) registers the processor
+ * `webclap-host`. The main thread loads a plugin into it — and the plugins after it — sends events, the transport and
+ * its page's messages, and hears what it says (`WorkletMessage`, `WorkletReply`). A block of the worklet is a block of
+ * each plugin of the chain, played one after the other in it: one node, one render quantum, however long the chain. The
+ * transport's beat is counted here, block by block in samples; every plugin is given it. The worklet's first audio input
+ * is the first plugin's input (a mono source feeds every channel), the last plugin's output its first output. Each
+ * plugin passes the next what it sends and the next takes — its notes (sentNotes, in the dialect the next one's first
+ * note port takes), its sound, or both. The page is the first plugin's: its messages reach it between two blocks, what
+ * it sends its page goes out after each — as a WebCLAP host carries them (clap.webview/3, bytes both ways).
  */
 import { ClapHost, inBlock, type ClapEvent } from './host.js';
 import { dialectOf, inDialect } from './notes.js';
-import type { WorkletLoaded, WorkletMessage, WorkletReply } from './workletMessages.js';
+import type { ChainPlugin, WorkletLoaded, WorkletMessage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
 declare class AudioWorkletProcessor {
@@ -22,15 +23,22 @@ declare class AudioWorkletProcessor {
 }
 declare function registerProcessor(name: string, ctor: unknown): void;
 
-/** The render quantum: a block of the worklet is one of the plugin's. */
+/** The render quantum: a block of the worklet is one of each plugin's. */
 const BLOCK = 128;
 
+/** What one plugin of the chain passes the next: its notes (in the dialect the next one takes, null: none), its sound. */
+interface Link {
+  notes: 'clap' | 'midi' | null;
+  sound: boolean;
+}
+
 class WebClapHostProcessor extends AudioWorkletProcessor {
-  private host: ClapHost | null = null;
-  /** The instrument after it, playing its notes — what sounds then — and the dialect its first note port takes. */
-  private instrument: ClapHost | null = null;
-  private dialect: 'clap' | 'midi' = 'clap';
-  private events: ClapEvent[] = [];
+  /** The chain: the plugin loaded, then the ones after it — the last one is what sounds. */
+  private chain: ClapHost[] = [];
+  /** What each passes the next: links[i] from chain[i] to chain[i + 1]. */
+  private links: Link[] = [];
+  /** The events for the next block, each plugin's. */
+  private events: ClapEvent[][] = [];
   private playing = false;
   private bpm = 120;
   /** Where the song is, in quarter notes — moved on by each block played. */
@@ -49,42 +57,52 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     if (m.type === 'load') {
       this.drop();
       try {
-        const host = ClapHost.of(new WebAssembly.Module(m.module), m.pluginId);
-        // (its own from here: one that fails to start is destroyed with the rest)
-        this.host = host;
-        host.activate(sampleRate, BLOCK);
-        host.startProcessing();
+        const host = this.made(m);
         this.beat = 0;
         // (its page's window is the main thread's: a size the plugin asks for is taken and said there)
         host.onResize = (width, height) => {
           this.tell({ type: 'resize', width, height });
           return true;
         };
-        if (m.instrument) this.after(host, m.instrument);
-        this.tellLoaded(host);
+        for (const p of m.after ?? []) {
+          const before = this.chain.at(-1)!;
+          // (its own from here: one that fails to link or to start is destroyed with the rest)
+          const next = this.made(p);
+          this.links.push(linkOf(before, next));
+        }
+        this.tellLoaded();
       } catch (err) {
-        // (a chain that cannot be is none: the plugin goes with it)
+        // (a chain that cannot be is none: what was made of it goes)
         this.drop();
         this.tell({ type: 'failed', error: messageOf(err) });
       }
-    } else if (m.type === 'instrument') {
-      // another instrument after the plugin — the plugin plays on as it is (its controls, its page); one that cannot be
-      // is refused, and the one before plays on
-      const host = this.host;
-      if (!host || !this.instrument) return this.tell({ type: 'refused', error: 'no instrument plays after a plugin here — load one with it' });
-      const before = { instrument: this.instrument, dialect: this.dialect };
+    } else if (m.type === 'swap') {
+      // another plugin at that place — the others play on as they are; one that cannot be is refused, the one before
+      // plays on
+      const at = m.at;
+      if (!Number.isInteger(at) || at < 1 || at >= this.chain.length)
+        return this.tell({ type: 'refused', error: `no plugin after the one loaded at place ${at} of the chain — load the chain with it` });
+      let next: ClapHost | null = null;
+      let links: Link[];
       try {
-        this.after(host, m);
+        next = ClapHost.of(new WebAssembly.Module(m.module), m.pluginId);
+        links = [linkOf(this.chain[at - 1], next), ...(at + 1 < this.chain.length ? [linkOf(next, this.chain[at + 1])] : [])];
+        next.activate(sampleRate, BLOCK);
+        next.startProcessing();
       } catch (err) {
         // (the new one, if it was made — never the one before)
-        if (this.instrument !== before.instrument) destroyed(this.instrument);
-        this.instrument = before.instrument;
-        this.dialect = before.dialect;
+        destroyed(next);
         return this.tell({ type: 'refused', error: messageOf(err) });
       }
-      destroyed(before.instrument);
-      this.tellLoaded(host);
+      destroyed(this.chain[at]);
+      this.chain[at] = next;
+      this.links.splice(at - 1, links.length, ...links);
+      this.events[at] = [];
+      this.tellLoaded();
     } else if (m.type === 'events') {
+      const at = m.at ?? 0;
+      if (at !== 0 && !(Number.isInteger(at) && at > 0 && at < this.chain.length))
+        return this.tell({ type: 'refused', error: `no plugin at place ${at} of the chain` });
       // (refused here, before a block: a wrong event of the caller's is not the plugin failing)
       const events = m.events.map((e) => ({ ...e, time: 0 }));
       try {
@@ -93,39 +111,33 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         this.tell({ type: 'refused', error: messageOf(err) });
         return;
       }
-      this.events.push(...events);
+      (this.events[at] ??= []).push(...events);
     } else if (m.type === 'transport') {
       if (m.playing && !this.playing) this.beat = 0;
       this.playing = m.playing;
       this.bpm = m.bpm;
     } else if (m.type === 'fromPage') {
       // (between two blocks, as every call of the plugin's main thread here — its answer goes to the page at once)
-      this.host?.fromPage(new Uint8Array(m.bytes));
+      this.chain[0]?.fromPage(new Uint8Array(m.bytes));
       this.tellPage();
     } else if (m.type === 'stop') {
       this.drop();
     }
   }
 
-  /** An instrument after `host`, playing its notes — made here (as this.instrument as soon as it exists: what fails
-   *  after is destroyed with the rest) or refused: a chain only where notes can pass, not a silence found while playing.
-   *  sentNotes reads CLAP's note events, so the plugin's note output port is of CLAP's dialect (note-ports.h). */
-  private after(host: ClapHost, it: { module: Uint8Array<ArrayBuffer>; pluginId?: string }): void {
-    const out = host.noteOutPorts[0];
-    if (!out) throw new Error(`"${host.descriptor.name}" sends no notes (no note output port) — an instrument after it would hear none`);
-    if (dialectOf(out) !== 'clap') throw new Error(`"${host.descriptor.name}" sends its notes as MIDI — this host passes CLAP's note events on`);
-    const instrument = ClapHost.of(new WebAssembly.Module(it.module), it.pluginId);
-    this.instrument = instrument;
-    const port = instrument.notePorts[0];
-    if (!port) throw new Error(`"${instrument.descriptor.name}" takes no notes (no note input port) — it cannot play "${host.descriptor.name}"'s`);
-    const dialect = dialectOf(port);
-    if (!dialect) throw new Error(`"${instrument.descriptor.name}" takes notes neither as CLAP's nor as MIDI — it cannot play "${host.descriptor.name}"'s`);
-    this.dialect = dialect;
-    instrument.activate(sampleRate, BLOCK);
-    instrument.startProcessing();
+  /** A plugin of the chain made, started and put at its end — as soon as it exists: what fails after is destroyed with
+   *  the rest. */
+  private made(p: ChainPlugin): ClapHost {
+    const host = ClapHost.of(new WebAssembly.Module(p.module), p.pluginId);
+    this.chain.push(host);
+    this.events.push([]);
+    host.activate(sampleRate, BLOCK);
+    host.startProcessing();
+    return host;
   }
 
-  private tellLoaded(host: ClapHost): void {
+  private tellLoaded(): void {
+    const host = this.chain[0];
     this.tell({
       type: 'loaded',
       name: host.descriptor.name,
@@ -133,22 +145,21 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       audioIn: host.audioIn,
       audioOut: host.audioOut,
       page: pageOf(host),
-      ...(this.instrument ? { instrument: this.instrument.descriptor.name } : {}),
+      after: this.chain.slice(1).map((h) => h.descriptor.name),
     });
   }
 
-  /** The plugin goes, the instrument after it too (one that failed may fail its destroy too: it is gone all the same). */
+  /** The chain goes (one that failed may fail its destroy too: it is gone all the same). */
   private drop(): void {
-    destroyed(this.host);
-    destroyed(this.instrument);
-    this.host = null;
-    this.instrument = null;
+    for (const h of this.chain) destroyed(h);
+    this.chain = [];
+    this.links = [];
     this.events = [];
   }
 
   /** What the plugin sent its page since (clap.webview/3 send), each message's bytes handed over. */
   private tellPage(): void {
-    const sent = this.host?.toPage;
+    const sent = this.chain[0]?.toPage;
     while (sent?.length) {
       const bytes = sent.shift()!.slice().buffer;
       this.tell({ type: 'toPage', bytes }, [bytes]);
@@ -156,30 +167,61 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    const host = this.host;
+    const chain = this.chain;
     const out = outputs[0];
-    if (!host || !out) return true;
+    if (!chain.length || !out) return true;
     const given = inputs[0] ?? [];
-    // (an input not connected is silence; a mono source feeds every channel the plugin takes)
-    const ins = Array.from({ length: host.audioIn }, (_, c) => given[c] ?? given[0] ?? new Float32Array(BLOCK));
     const events = this.events;
-    this.events = [];
+    this.events = chain.map(() => []);
     try {
-      host.setTransport(this.playing, this.bpm, this.beat);
-      this.instrument?.setTransport(this.playing, this.bpm, this.beat);
+      for (const h of chain) h.setTransport(this.playing, this.bpm, this.beat);
       if (this.playing) this.beat += (BLOCK * this.bpm) / (60 * sampleRate);
-      let played = host.process(events, ins);
-      // (its notes, this block's, to the instrument after it — on its first note port, in its dialect — which sounds)
-      if (this.instrument) played = this.instrument.process(inDialect(host.sentNotes().map((n) => ({ ...n, port: 0 })), this.dialect));
+      // (an input not connected is silence; a mono source feeds every channel the plugin takes)
+      let played = chain[0].process(events[0], channels(given, chain[0].audioIn));
+      for (let i = 1; i < chain.length; i++) {
+        const link = this.links[i - 1];
+        // (the notes it sent this block, on the next one's first note port, in its dialect — with the main thread's)
+        const sent = chain[i - 1].sentNotes();
+        const notes = link.notes ? inDialect(sent.map((n) => ({ ...n, port: 0 })), link.notes) : [];
+        const ins = link.sound ? channels(played, chain[i].audioIn) : channels([], chain[i].audioIn);
+        played = chain[i].process([...events[i], ...notes].sort((a, b) => a.time - b.time), ins);
+      }
+      // (the last one's notes go nowhere: taken, not kept)
+      chain[chain.length - 1].sentNotes();
       for (let c = 0; c < out.length; c++) out[c].set(played[c] ?? played[0] ?? new Float32Array(BLOCK));
       this.tellPage();
     } catch (err) {
-      // (a plugin that fails is gone — the main thread hears why, the audio thread goes on)
+      // (a plugin that fails is gone with its chain — the main thread hears why, the audio thread goes on)
       this.drop();
       this.tell({ type: 'failed', error: messageOf(err) });
     }
     return true;
   }
+}
+
+/** `n` channels of sound from `given`: a mono one on every channel, none given silence. */
+function channels(given: Float32Array[], n: number): Float32Array[] {
+  return Array.from({ length: n }, (_, c) => given[c] ?? given[0] ?? new Float32Array(BLOCK));
+}
+
+/** What `before` passes `next`: its notes where it sends them and `next` takes them (sentNotes reads CLAP's note events,
+ *  so its note output port is of CLAP's dialect — note-ports.h), its sound where it has some and `next` takes it. Refused
+ *  where it passes nothing: a chain where a plugin hears nothing, not a silence found while playing. */
+function linkOf(before: ClapHost, next: ClapHost): Link {
+  const [a, b] = [before.descriptor.name, next.descriptor.name];
+  const out = before.noteOutPorts[0];
+  const port = next.notePorts[0];
+  let notes: Link['notes'] = null;
+  if (out && port) {
+    if (dialectOf(out) !== 'clap') throw new Error(`"${a}" sends its notes as MIDI — this host passes CLAP's note events on`);
+    notes = dialectOf(port);
+    if (!notes) throw new Error(`"${b}" takes notes neither as CLAP's nor as MIDI — it cannot play "${a}"'s`);
+  }
+  const sound = before.audioOut > 0 && next.audioIn > 0;
+  if (notes || sound) return { notes, sound };
+  if (port) throw new Error(`"${a}" sends no notes (no note output port) and no sound — "${b}" after it would hear none`);
+  if (out) throw new Error(`"${b}" takes no notes (no note input port) — it cannot play "${a}"'s`);
+  throw new Error(`"${a}" sends no sound "${b}" takes, and no notes — "${b}" after it would hear nothing`);
 }
 
 /** The plugin's page, when it offers one — a page it cannot say is none. */

@@ -49,8 +49,9 @@ block, is silence there.
 
 ## In an AudioWorklet
 
-`@faustwave/webclap-host/worklet` is a worklet module that plays one plugin: the processor `webclap-host`. Its first
-input is the plugin's sound in, its first output the plugin's sound out; a block of the worklet is a block of the plugin.
+`@faustwave/webclap-host/worklet` is a worklet module that plays a plugin — or a chain of them, below: the processor
+`webclap-host`. Its first input is the plugin's sound in, its first output the sound out; a block of the worklet is a
+block of the plugin.
 
 ```ts
 import type { WorkletMessage, WorkletReply } from '@faustwave/webclap-host';
@@ -76,17 +77,20 @@ plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPa
 `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
 (`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's.
 
-A note effect and an instrument after it — the notes the first sends (`sentNotes`) are the instrument's in the same
-block, and the instrument is what sounds; events, the transport and the page stay the first plugin's:
+A chain — the plugins after the first, in order, each played in the same block, one node however long the chain: each
+passes the next what it sends and the next takes, its notes (`sentNotes`, on the next one's first note port, in its
+dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. The transport is every
+plugin's, the page the first one's; events go to the first, or to the plugin at place `at`:
 
 ```ts
-send({ type: 'load', module: arp, instrument: { module: synth } }); // loaded: …, instrument: the synth's name
-send({ type: 'instrument', module: other }); // another after it — the arp plays on as it is; loaded, or refused
+send({ type: 'load', module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: …, after: their names
+send({ type: 'events', at: 2, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's
+send({ type: 'swap', at: 1, module: other }); // another instrument — the others play on as they are; loaded, or refused
 ```
 
-The notes reach the instrument's first note port, in its dialect (CLAP's or MIDI, `dialectOf`). A chain notes cannot
-pass — a first plugin without a note output port or one that sends MIDI, an instrument without a note input port — is
-`failed` at load, and neither plays.
+A chain where a plugin passes the next nothing it takes — an effect before an instrument, a note effect that sends MIDI,
+an instrument after a note effect that takes no notes — is `failed` at load, and none of it plays; a swap that would
+make one is `refused`, and the one before plays on.
 
 ## What a plugin is
 

@@ -175,8 +175,8 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
   it('the instrument plays the notes it sends, in the same block: 60 in, the synth sounds 64; a key it sends nothing for, silence', async () => {
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
-    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
-    expect(await w.next('loaded')).toMatchObject({ type: 'loaded', name: 'Up a Third', audioOut: 0, instrument: expect.any(String) });
+    w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
+    expect(await w.next('loaded')).toMatchObject({ type: 'loaded', name: 'Up a Third', audioOut: 0, after: [expect.any(String)] });
     expect(peak(w.blocks(4))).toBe(0);
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 61, velocity: 0.9 }] });
     await w.settle();
@@ -202,12 +202,12 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
   it('a chain notes cannot pass is refused at load and said — a plugin that sends none, an instrument that takes none — and what was loaded goes', async () => {
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
-    w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)), instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)), after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
     expect(((await w.next('failed')) as { error: string }).error).toMatch(/sends no notes \(no note output port\)/);
     // (gone: the gain plays no input through)
     expect(peak(w.blocks(1, [new Float32Array(128).fill(0.5)]))).toBe(0);
     w.heard.length = 0;
-    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(GAIN)) } });
+    w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(GAIN)) }] });
     expect(((await w.next('failed')) as { error: string }).error).toMatch(/takes no notes \(no note input port\) — it cannot play "Up a Third"'s/);
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();
@@ -219,7 +219,7 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
   it('another instrument after it: the one before goes with its sound, the new one plays the notes — said loaded', async () => {
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
-    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
+    w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
     await w.next('loaded');
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();
@@ -227,8 +227,8 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     w.heard.length = 0;
     // (the one before destroyed — once, and only it: the plugin plays on)
     const destroyed = vi.spyOn(ClapHost.prototype, 'destroy');
-    w.send({ type: 'instrument', module: new Uint8Array(readFileSync(SYNTH)) });
-    expect(await w.next('loaded')).toMatchObject({ name: 'Up a Third', instrument: expect.any(String) });
+    w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(SYNTH)) });
+    expect(await w.next('loaded')).toMatchObject({ name: 'Up a Third', after: [expect.any(String)] });
     expect(destroyed).toHaveBeenCalledTimes(1);
     destroyed.mockRestore();
     // (its note, still held, was the one before's: gone with it)
@@ -246,16 +246,16 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
   it('an instrument that cannot be is refused, and the one before plays on: no notes taken, no plugin at all, none loaded with one', async () => {
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
-    w.send({ type: 'instrument', module: new Uint8Array(readFileSync(SYNTH)) });
+    w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(SYNTH)) });
     await w.settle();
-    expect(w.heard).toEqual([{ type: 'refused', error: 'no instrument plays after a plugin here — load one with it' }]);
-    w.send({ type: 'load', module, instrument: { module: new Uint8Array(readFileSync(SYNTH)) } });
+    expect(w.heard).toEqual([{ type: 'refused', error: 'no plugin after the one loaded at place 1 of the chain — load the chain with it' }]);
+    w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
     await w.next('loaded');
     w.heard.length = 0;
     // (the refused one made — the gain — destroyed; bytes that are no plugin make none)
     const destroyed = vi.spyOn(ClapHost.prototype, 'destroy');
-    w.send({ type: 'instrument', module: new Uint8Array(readFileSync(GAIN)) });
-    w.send({ type: 'instrument', module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
+    w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(GAIN)) });
+    w.send({ type: 'swap', at: 1, module: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) });
     await w.settle();
     expect(destroyed).toHaveBeenCalledTimes(1);
     destroyed.mockRestore();
@@ -266,6 +266,84 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     await w.settle();
     expect(peak(w.blocks(40))).toBeGreaterThan(0.01);
     expect(w.heard.some((m) => m.type === 'failed' || m.type === 'loaded')).toBe(false);
+    w.close();
+  });
+});
+
+describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a chain — a note effect, an instrument, an effect', () => {
+  /** clack's gain: its one parameter, Volume (id 1, 0..1, 1 at first). */
+  const volume = (value: number) => ({ type: 'events' as const, at: 2, events: [{ time: 0, type: 'param' as const, id: 1, value }] });
+  const chain = async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    const w = made();
+    w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }, { module: new Uint8Array(readFileSync(GAIN)) }] });
+    return w;
+  };
+
+  it('notes to the instrument, its sound through the effect, in one block: what sounds is the effect’s — said loaded with both names', async () => {
+    const w = await chain();
+    expect(await w.next('loaded')).toMatchObject({ name: 'Up a Third', after: ['Clack PolySynth Example', 'Clack Gain Example'] });
+    expect(peak(w.blocks(4))).toBe(0);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    const loud = peak(w.blocks(40));
+    expect(loud).toBeGreaterThan(0.01);
+    // (the effect is in the path: its volume, sent to its place, silences what the instrument plays — and lets it back)
+    w.send(volume(0));
+    await w.settle();
+    w.blocks(20);
+    expect(peak(w.blocks(20))).toBeLessThan(loud / 100);
+    w.send(volume(1));
+    await w.settle();
+    w.blocks(20);
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
+    expect(w.heard.some((m) => m.type === 'failed' || m.type === 'refused')).toBe(false);
+    w.close();
+  });
+
+  it('a plugin swapped in the middle is linked both ways: one that passes nothing on is refused, the chain plays on; one that does plays', async () => {
+    const w = await chain();
+    await w.next('loaded');
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
+    w.heard.length = 0;
+    // (the gain in the instrument's place: it takes none of the note effect's notes)
+    w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(GAIN)) });
+    expect(((await w.next('refused')) as { error: string }).error).toMatch(/takes no notes \(no note input port\) — it cannot play "Up a Third"'s/);
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
+    // (a note effect there: it takes the notes before it — and passes the gain after it nothing)
+    const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
+    w.heard.length = 0;
+    w.send({ type: 'swap', at: 1, module });
+    expect(((await w.next('refused')) as { error: string }).error).toMatch(/"Clack Gain Example" takes no notes \(no note input port\) — it cannot play "Up a Third"'s/);
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
+    // (another synth there: linked to the note effect before it and the gain after it)
+    w.send({ type: 'swap', at: 1, module: new Uint8Array(readFileSync(SYNTH)) });
+    expect(await w.next('loaded')).toMatchObject({ after: ['Clack PolySynth Example', 'Clack Gain Example'] });
+    w.send({ type: 'events', events: [{ time: 0, type: 'off', key: 60, velocity: 0 }] });
+    await w.settle();
+    w.blocks(2);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
+    w.close();
+  });
+
+  it('events for a place the chain has not, a swap there: refused and said — the chain plays on', async () => {
+    const w = await chain();
+    await w.next('loaded');
+    w.heard.length = 0;
+    w.send({ type: 'events', at: 3, events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    w.send({ type: 'swap', at: 3, module: new Uint8Array(readFileSync(GAIN)) });
+    await w.settle();
+    expect(w.heard.map((m) => (m as { error?: string }).error)).toEqual([
+      'no plugin at place 3 of the chain',
+      'no plugin after the one loaded at place 3 of the chain — load the chain with it',
+    ]);
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+    await w.settle();
+    expect(peak(w.blocks(20))).toBeGreaterThan(0.01);
     w.close();
   });
 });
