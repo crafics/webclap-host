@@ -30,22 +30,27 @@ export type WorkletMessage =
   | { type: 'events'; events: ClapEvent[]; at?: number }
   /** The transport from the next block on: playing (a play begins at beat 0) or standing, at `bpm` — every plugin's. */
   | { type: 'transport'; playing: boolean; bpm: number }
-  /** A message from the plugin's page (clap.webview/3 receive): its bytes. */
-  | { type: 'fromPage'; bytes: ArrayBuffer }
+  /** A message from a plugin's page (clap.webview/3 receive): its bytes — the page of the plugin at place `at` of the
+   *  chain (0, the plugin loaded, when none is given). */
+  | { type: 'fromPage'; bytes: ArrayBuffer; at?: number }
   /** The chain goes; silence. */
   | { type: 'stop' };
 
+/** A plugin's page: where it is (clap.webview/3 get_uri) and its size (clap.gui get_size) — null: none, or none it can
+ *  say. */
+export type WorkletPage = { uri: string; width: number; height: number } | null;
+
 /** What the plugin says of itself once loaded: its name (its descriptor's), whether it takes notes (clap.note-ports),
- *  its channels of sound in and out (clap.audio-ports, the first port each), its page (clap.webview/3 get_uri,
- *  clap.gui get_size — null: none, or none it can say); the plugins after it, in order: their names. */
+ *  its channels of sound in and out (clap.audio-ports, the first port each), its page; the plugins after it, in order:
+ *  their names and pages. */
 export interface WorkletLoaded {
   type: 'loaded';
   name: string;
   notes: boolean;
   audioIn: number;
   audioOut: number;
-  page: { uri: string; width: number; height: number } | null;
-  after: string[];
+  page: WorkletPage;
+  after: { name: string; page: WorkletPage }[];
 }
 
 /** What the worklet tells the main thread. */
@@ -53,10 +58,10 @@ export type WorkletReply =
   | WorkletLoaded
   /** The load failed, or a plugin of the chain failed while playing (the chain is gone then; the worklet plays silence). */
   | { type: 'failed'; error: string }
-  /** What the plugin sends its page (clap.webview/3 send): the bytes, for the page. */
-  | { type: 'toPage'; bytes: ArrayBuffer }
+  /** What a plugin sends its page (clap.webview/3 send): the bytes, for the page — of the plugin at place `at`. */
+  | { type: 'toPage'; bytes: ArrayBuffer; at: number }
   /** A message the worklet does not pass on (events off CLAP's ranges or of no known type, a swap that cannot be): why
    *  — the chain plays on. */
   | { type: 'refused'; error: string }
-  /** The size the plugin asks for its page (clap.gui request_resize — taken). */
-  | { type: 'resize'; width: number; height: number };
+  /** The size a plugin asks for its page (clap.gui request_resize — taken) — the plugin at place `at`. */
+  | { type: 'resize'; width: number; height: number; at: number };

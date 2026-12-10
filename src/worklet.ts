@@ -10,12 +10,13 @@
  * transport's beat is counted here, block by block in samples; every plugin is given it. The worklet's first audio input
  * is the first plugin's input (a mono source feeds every channel), the last plugin's output its first output. Each
  * plugin passes the next what it sends and the next takes — its notes (sentNotes, in the dialect the next one's first
- * note port takes), its sound, or both. The page is the first plugin's: its messages reach it between two blocks, what
- * it sends its page goes out after each — as a WebCLAP host carries them (clap.webview/3, bytes both ways).
+ * note port takes), its sound, or both. Every plugin of the chain may have a page: its messages reach it between two
+ * blocks, what it sends its page goes out after each, each with its place — as a WebCLAP host carries them
+ * (clap.webview/3, bytes both ways).
  */
 import { ClapHost, inBlock, type ClapEvent } from './host.js';
 import { dialectOf, inDialect } from './notes.js';
-import type { ChainPlugin, WorkletLoaded, WorkletMessage, WorkletReply } from './workletMessages.js';
+import type { ChainPlugin, WorkletMessage, WorkletPage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
 declare class AudioWorkletProcessor {
@@ -57,13 +58,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     if (m.type === 'load') {
       this.drop();
       try {
-        const host = this.made(m);
+        this.made(m);
         this.beat = 0;
-        // (its page's window is the main thread's: a size the plugin asks for is taken and said there)
-        host.onResize = (width, height) => {
-          this.tell({ type: 'resize', width, height });
-          return true;
-        };
         for (const p of m.after ?? []) {
           const before = this.chain.at(-1)!;
           // (its own from here: one that fails to link or to start is destroyed with the rest)
@@ -86,7 +82,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       let next: ClapHost | null = null;
       let links: Link[];
       try {
-        next = ClapHost.of(new WebAssembly.Module(m.module), m.pluginId);
+        next = this.sized(ClapHost.of(new WebAssembly.Module(m.module), m.pluginId));
         links = [linkOf(this.chain[at - 1], next), ...(at + 1 < this.chain.length ? [linkOf(next, this.chain[at + 1])] : [])];
         next.activate(sampleRate, BLOCK);
         next.startProcessing();
@@ -135,7 +131,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       this.bpm = m.bpm;
     } else if (m.type === 'fromPage') {
       // (between two blocks, as every call of the plugin's main thread here — its answer goes to the page at once)
-      this.chain[0]?.fromPage(new Uint8Array(m.bytes));
+      this.chain[m.at ?? 0]?.fromPage(new Uint8Array(m.bytes));
       this.tellPage();
     } else if (m.type === 'stop') {
       this.drop();
@@ -145,11 +141,20 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
   /** A plugin of the chain made, started and put at its end — as soon as it exists: what fails after is destroyed with
    *  the rest. */
   private made(p: ChainPlugin): ClapHost {
-    const host = ClapHost.of(new WebAssembly.Module(p.module), p.pluginId);
+    const host = this.sized(ClapHost.of(new WebAssembly.Module(p.module), p.pluginId));
     this.chain.push(host);
     this.events.push([]);
     host.activate(sampleRate, BLOCK);
     host.startProcessing();
+    return host;
+  }
+
+  /** Its page's window is the main thread's: a size the plugin asks for is taken and said there, with its place now. */
+  private sized(host: ClapHost): ClapHost {
+    host.onResize = (width, height) => {
+      this.tell({ type: 'resize', width, height, at: this.chain.indexOf(host) });
+      return true;
+    };
     return host;
   }
 
@@ -162,7 +167,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       audioIn: host.audioIn,
       audioOut: host.audioOut,
       page: pageOf(host),
-      after: this.chain.slice(1).map((h) => h.descriptor.name),
+      after: this.chain.slice(1).map((h) => ({ name: h.descriptor.name, page: pageOf(h) })),
     });
   }
 
@@ -174,13 +179,14 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     this.events = [];
   }
 
-  /** What the plugin sent its page since (clap.webview/3 send), each message's bytes handed over. */
+  /** What each plugin sent its page since (clap.webview/3 send), each message's bytes handed over with its place. */
   private tellPage(): void {
-    const sent = this.chain[0]?.toPage;
-    while (sent?.length) {
-      const bytes = sent.shift()!.slice().buffer;
-      this.tell({ type: 'toPage', bytes }, [bytes]);
-    }
+    this.chain.forEach((h, at) => {
+      while (h.toPage.length) {
+        const bytes = h.toPage.shift()!.slice().buffer;
+        this.tell({ type: 'toPage', bytes, at }, [bytes]);
+      }
+    });
   }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
@@ -242,7 +248,7 @@ function linkOf(before: ClapHost, next: ClapHost): Link {
 }
 
 /** The plugin's page, when it offers one — a page it cannot say is none. */
-function pageOf(host: ClapHost): WorkletLoaded['page'] {
+function pageOf(host: ClapHost): WorkletPage {
   if (!host.page) return null;
   try {
     return { uri: host.pageUri(), ...host.pageSize() };
