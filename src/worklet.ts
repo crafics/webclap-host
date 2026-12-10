@@ -269,7 +269,10 @@ function linkOf(before: ClapHost, next: ClapHost): Link {
   }
   const sound = before.audioOut > 0 && next.audioIn > 0;
   if (notes || sound) return { notes, sound };
-  if (port) throw new Error(`"${a}" sends no notes (no note output port) and no sound — "${b}" after it would hear none`);
+  if (port)
+    throw new Error(before.audioOut > 0
+      ? `"${a}" sends no notes (no note output port), only sound — "${b}" takes no sound, it would hear none`
+      : `"${a}" sends no notes (no note output port) and no sound — "${b}" after it would hear none`);
   if (out) throw new Error(`"${b}" takes no notes (no note input port) — it cannot play "${a}"'s`);
   throw new Error(`"${a}" sends no sound "${b}" takes, and no notes — "${b}" after it would hear nothing`);
 }

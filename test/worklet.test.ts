@@ -203,7 +203,7 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
     const { module } = await bundleOf(new Uint8Array(readFileSync(THIRD)));
     const w = made();
     w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)), after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
-    expect(((await w.next('failed')) as { error: string }).error).toMatch(/sends no notes \(no note output port\)/);
+    expect(((await w.next('failed')) as { error: string }).error).toMatch(/sends no notes \(no note output port\), only sound — .* takes no sound/);
     // (gone: the gain plays no input through)
     expect(peak(w.blocks(1, [new Float32Array(128).fill(0.5)]))).toBe(0);
     w.heard.length = 0;
