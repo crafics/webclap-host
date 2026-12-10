@@ -20,6 +20,9 @@ const PLUGINS = [
   { name: 'signalsmith-clap-cpp: example-synth (BSL-1.0; wasi-sdk)', file: 'signalsmith-clap-cpp/example-plugins.wclap.tar.gz', here: true, kind: 'instrument', id: 'uk.co.signalsmith-audio.plugins.example-synth' },
   { name: 'signalsmith-clap-cpp: example-audio-plugin (BSL-1.0; wasi-sdk)', file: 'signalsmith-clap-cpp/example-plugins.wclap.tar.gz', here: true, kind: 'effect', id: 'uk.co.signalsmith-audio.plugins.example-audio-plugin' },
   { name: 'Signalsmith basics: reverb (MIT; wasi-sdk)', file: 'signalsmith-basics/basics.wclap.tar.gz', here: true, kind: 'effect', id: 'uk.co.signalsmith.basics.reverb' },
+  // (AssemblyScript: its clap_entry is 0 until _initialize has run - the entry is read after it)
+  { name: 'as-clap example: gain (BSL-1.0; AssemblyScript)', file: 'as-clap/example.wclap.wasm', here: true, kind: 'effect', id: 'com.example.clap.plugins.gain' },
+  { name: 'as-clap example: synth (BSL-1.0; AssemblyScript)', file: 'as-clap/example.wclap.wasm', here: true, kind: 'instrument', id: 'com.example.clap.plugins.synth' },
 ] as { name: string; file: string; here?: boolean; kind: 'instrument' | 'effect'; id?: string }[];
 
 /**
