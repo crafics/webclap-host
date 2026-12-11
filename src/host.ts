@@ -241,8 +241,7 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
   const memory = imported ?? x.memory;
   if (!(memory instanceof WebAssembly.Memory)) throw new Error('the module has no memory: neither imported nor exported');
   if (!(x.clap_entry instanceof WebAssembly.Global)) throw new Error('the module exports no clap_entry');
-  const entry: unknown = x.clap_entry.value;
-  if (typeof entry !== 'number') throw new Error('a wasm64 WCLAP: this host plays wasm32 ones (the WebCLAP README: "you should probably build your WCLAPs as wasm32")');
+  if (typeof x.clap_entry.value !== 'number') throw new Error('a wasm64 WCLAP: this host plays wasm32 ones (the WebCLAP README: "you should probably build your WCLAPs as wasm32")');
   const fn = (name: string) => (typeof x[name] === 'function' ? (x[name] as (...a: number[]) => number) : null);
   const malloc = fn('malloc');
   const realloc = fn('cabi_realloc');
@@ -265,8 +264,10 @@ function wclapOf(module: WebAssembly.Module, memoryImport: MemoryImport | null, 
           sizes.delete(p);
         }
       : () => {}; // malloc without free (allowed): what the host took stays taken
-  Object.assign(w, { memory, table: tables[0], malloc: alloc, free: release, entry });
+  Object.assign(w, { memory, table: tables[0], malloc: alloc, free: release });
   fn('_initialize')?.();
+  // (read after the constructors: a global they set - AssemblyScript's clap_entry is 0 until _initialize allocates it)
+  w.entry = x.clap_entry.value as number;
   return w;
 }
 
@@ -349,7 +350,7 @@ export class ClapHost {
   /** The plugin offers a page (clap.gui with the webview API, clap.webview/3). */
   readonly page: boolean;
   /** What the plugin sent its page (clap.webview/3 send), in order. */
-  readonly toPage: Uint8Array[] = [];
+  readonly toPage: Uint8Array<ArrayBuffer>[] = [];
   /** How often the plugin asked for a flush (clap.params request_flush). */
   flushesAsked = 0;
   /** How often the plugin said its values changed (clap.params rescan, CLAP_PARAM_RESCAN_VALUES) — after a state loaded. */

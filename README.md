@@ -49,8 +49,9 @@ block, is silence there.
 
 ## In an AudioWorklet
 
-`@faustwave/webclap-host/worklet` is a worklet module that plays one plugin: the processor `webclap-host`. Its first
-input is the plugin's sound in, its first output the plugin's sound out; a block of the worklet is a block of the plugin.
+`@faustwave/webclap-host/worklet` is a worklet module that plays a plugin — or a chain of them, below: the processor
+`webclap-host`. Its first input is the plugin's sound in, its first output the sound out; a block of the worklet is a
+block of the plugin.
 
 ```ts
 import type { WorkletMessage, WorkletReply } from '@faustwave/webclap-host';
@@ -64,29 +65,46 @@ node.connect(ctx.destination);
 const send = (m: WorkletMessage) => node.port.postMessage(m);
 node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
   if (e.data.type === 'loaded') send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.8 }] });
-  if (e.data.type === 'failed') console.error(e.data.error);
+  if (e.data.type === 'failed' || e.data.type === 'stopped') console.error(e.data.error);
 };
-send({ type: 'load', module: bytes }); // the module's bytes ((await bundleOf(tarGz)).module) — compiled in the worklet
+send({ type: 'load', id: 1, module: bytes }); // the module's bytes ((await bundleOf(tarGz)).module) — compiled in the worklet
 send({ type: 'transport', playing: true, bpm: 120 });
 ```
 
-`loaded` says its name, notes, channels and page; events land on the first frame of the next block (the main thread
-cannot know where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges are `refused` (the
-plugin plays on); a plugin that fails is gone and says `failed`. Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back (clap.webview/3, bytes);
-`resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve the bundle's files
-(`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's.
+A request — `load`, `swap`, `remove` — carries an `id` of the caller's, and its answer the same `id` (as WebCLAP's
+reference host answers its requests): `loaded`, or `failed` (a load) or `refused` (a swap, a remove). `loaded` says
+its key, name, notes, channels and page; events land on the first frame of the next block (the main thread cannot know
+where a block begins: their timing is a block's, 2.7 ms at 128 frames and 48 kHz); events off CLAP's ranges, events with
+nothing loaded and a transport off its range (no tempo above 0 bpm) are `refused` (the plugin plays on). A plugin that
+fails while playing is gone with its chain and says `stopped` — its name and why; that answers no request. A plugin
+whose start_processing says no is not taken: a load `failed`, a swap `refused` (plugin.h's process is for a plugin
+processing). A refusal names the message it answers (`to`). Events are passed as they are given: in the dialect of the
+plugin they are for (`inDialect`). Its page: `toPage` carries what the plugin sends it, `fromPage` what it sends back
+(clap.webview/3, bytes); `resize` the size it asks for. Where the page is in the bundle: `pagePath(page.uri)` — serve
+the bundle's files (`(await bundleOf(tarGz)).files`) and show that one; how a host frames it is the host's (they are the
+plugin's: never on an origin of anything trusted).
 
-A note effect and an instrument after it — the notes the first sends (`sentNotes`) are the instrument's in the same
-block, and the instrument is what sounds; events, the transport and the page stay the first plugin's:
+A chain — the plugins after the first, in order, each played in the same block, one node however long the chain: each
+passes the next what it sends and the next takes, its notes (`sentNotes`, on the next one's first note port, in its
+dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. Of a note effect's notes the
+link passes on, off and choke (its expressions and MIDI it sends are not). The transport is every plugin's (process.h:
+each process call's). Each plugin has a `key`, said in `loaded` and its own while others come and go: events go to the
+first, or to the plugin with `key`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the key of
+the plugin they are for or from. A message for a plugin no longer there is `refused`: it never reaches another one.
+A plugin swapped or taken out ends every note of the ones after it that it passed notes to, the main thread's too
+(every note off, in each one's dialect: a wildcard NOTE_OFF — events.h —, MIDI's All Notes Off).
 
 ```ts
-send({ type: 'load', module: arp, instrument: { module: synth } }); // loaded: …, instrument: the synth's name
-send({ type: 'instrument', module: other }); // another after it — the arp plays on as it is; loaded, or refused
+send({ type: 'load', id: 1, module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: key, …, after: [{ key, name, page }, …]
+send({ type: 'events', key: reverb, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's (its key from loaded)
+send({ type: 'swap', id: 2, key: synth, module: other }); // another instrument — the others play on as they are; loaded, or refused
+send({ type: 'swap', id: 3, module: delay }); // no key: added at the end
+send({ type: 'remove', id: 4, key: delay }); // taken out again — the one before passes on to the one after, or refused
 ```
 
-The notes reach the instrument's first note port, in its dialect (CLAP's or MIDI, `dialectOf`). A chain notes cannot
-pass — a first plugin without a note output port or one that sends MIDI, an instrument without a note input port — is
-`failed` at load, and neither plays.
+A chain where a plugin passes the next nothing it takes — an effect before an instrument, a note effect that sends MIDI,
+an instrument after a note effect that takes no notes — is `failed` at load, and none of it plays; a swap that would
+make one is `refused`, and the one before plays on.
 
 ## What a plugin is
 

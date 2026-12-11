@@ -102,7 +102,7 @@ commit it follows (faustwasm-webclap `test/native.test.ts`); its own tests are n
 | T1 | the lifecycle (strict mode) on every way the host plays | here |
 | T3 | `validate` against the native validator | here, where `CLAP_VALIDATOR` and `WCLAP_BRIDGE` are set |
 | T6 | `info` as clap-info writes it; `renderOffline` the same whatever the blocks, an event outside it an error | here |
-| T5 | WCLAPs of other toolchains: Emscripten (openDAW Commons' Simple Sine, CC0), Rust (clack gain, polysynth: MIT/Apache), wasi-sdk with imported shared memory (Signalsmith basics: MIT; signalsmith-clap-cpp: BSL-1.0) — loaded, played, every lifecycle step, a state where they have one | here, the plugins with their licences under `test/plugins/` |
+| T5 | WCLAPs of other toolchains: Emscripten (openDAW Commons' Simple Sine, CC0), Rust (clack gain, polysynth: MIT/Apache), wasi-sdk with imported shared memory (Signalsmith basics: MIT; signalsmith-clap-cpp: BSL-1.0), AssemblyScript (as-clap's example: BSL-1.0) — loaded, played, every lifecycle step, a state where they have one | here, the plugins with their licences under `test/plugins/` |
 
 ## Extending it
 
