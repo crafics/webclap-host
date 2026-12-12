@@ -87,7 +87,8 @@ plugin's: never on an origin of anything trusted).
 A chain — the plugins after the first, in order, each played in the same block, one node however long the chain: each
 passes the next what it sends and the next takes, its notes (`sentNotes`, on the next one's first note port, in its
 dialect — CLAP's or MIDI, `dialectOf`), its sound, or both; the last one is what sounds. Of a note effect's notes the
-link passes on, off and choke (its expressions and MIDI it sends are not). The transport is every plugin's (process.h:
+link passes on, off and choke, and the MIDI messages it sends beside them (a controller: CLAP has none of its own) —
+its expressions are not. The transport is every plugin's (process.h:
 each process call's). Each plugin has a `key`, said in `loaded` and its own while others come and go: events go to the
 first, or to the plugin with `key`; every plugin may have a page — `fromPage`, `toPage` and `resize` carry the key of
 the plugin they are for or from. A message for a plugin no longer there is `refused`: it never reaches another one.

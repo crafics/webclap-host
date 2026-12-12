@@ -331,7 +331,7 @@ function channels(given: Float32Array[], n: number): Float32Array[] {
 }
 
 /** What `before` passes `next`: its notes where it sends them and `next` takes them (sentNotes reads CLAP's note events,
- *  so its note output port is of CLAP's dialect — note-ports.h), its sound where it has some and `next` takes it. Refused
+ *  so its note output port is of CLAP's dialect — note-ports.h — and the MIDI messages beside them, passed as they are), its sound where it has some and `next` takes it. Refused
  *  where it passes nothing: a chain where a plugin hears nothing, not a silence found while playing. */
 function linkOf(before: ClapHost, next: ClapHost, outPort: number): Link {
   const [a, b] = [before.descriptor.name, next.descriptor.name];

@@ -172,3 +172,22 @@ describe.skipIf(!existsSync(GAIN))('what the host refuses instead of bending it'
     expect(() => h.value(0x7fff1234)).toThrow(`no value for param ${0x7fff1234}`);
   });
 });
+
+/** A note effect that sends a controller beside its note (test/plugins/faustwave/sends-cc.dsp): CC 1 in, CC 74 out on
+ *  channel 2 — of the value it came with. */
+const SENDS_CC = path.join(import.meta.dirname, 'plugins/faustwave/sends-cc.wclap.tar.gz');
+describe.skipIf(!existsSync(SENDS_CC))('a plugin that sends MIDI beside its notes', () => {
+  it('sentNotes gives its MIDI messages as they came, of their port — beside its notes, in its order', async () => {
+    const host = await ClapHost.loadBundle(new Uint8Array(readFileSync(SENDS_CC)));
+    host.activate(48000, 128);
+    host.startProcessing();
+    const out = [new Float32Array(128), new Float32Array(128)];
+    host.render(out, 0, 128, [{ time: 0, type: 'midi', data: [0xb0, 1, 127] }, { time: 0, type: 'on', key: 60, velocity: 1 }]);
+    const sent = host.sentNotes();
+    expect(sent).toContainEqual({ time: 127, type: 'midi', data: [0xb1, 74, 127], port: 0 });
+    expect(sent.some((n) => n.type === 'on' && n.key === 64)).toBe(true);
+    // (nothing changed: nothing sent)
+    host.render(out, 0, 128, []);
+    expect(host.sentNotes()).toEqual([]);
+  });
+});
