@@ -284,6 +284,33 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a note ef
   });
 });
 
+/** A note effect that sends a controller beside its note (test/plugins/faustwave/sends-cc.dsp). */
+const SENDS_CC = path.join(import.meta.dirname, 'plugins/faustwave/sends-cc.wclap.tar.gz');
+describe.skipIf(!existsSync(SYNTH) || !existsSync(SENDS_CC))('the worklet: a note effect that sends MIDI beside its notes', () => {
+  it('an instrument that takes only CLAP\'s notes is passed its notes, not the MIDI (a port is sent the dialects it lists)', async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(SENDS_CC)));
+    const got: string[] = [];
+    const process = ClapHost.prototype.process;
+    const spy = vi.spyOn(ClapHost.prototype, 'process').mockImplementation(function (this: ClapHost, events = [], inputs = []) {
+      if (this.descriptor.name !== 'Sends CC') for (const e of events) got.push(e.type);
+      return process.call(this, events, inputs);
+    });
+    try {
+      const w = made();
+      w.send({ type: 'load', module, after: [{ module: new Uint8Array(readFileSync(SYNTH)) }] });
+      await w.next('loaded');
+      w.send({ type: 'events', events: [{ time: 0, type: 'midi', data: [0xb0, 1, 100] }, { time: 0, type: 'on', key: 60, velocity: 0.9 }] });
+      await w.settle();
+      expect(peak(w.blocks(40))).toBeGreaterThan(0.01);
+      expect(got).toContain('on');
+      expect(got).not.toContain('midi');
+      w.close();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: a chain — a note effect, an instrument, an effect', () => {
   /** clack's gain: its one parameter, Volume (id 1, 0..1, 1 at first). */
   const volume = (w: ReturnType<typeof made>, value: number) => ({ type: 'events' as const, key: w.key(2), events: [{ time: 0, type: 'param' as const, id: 1, value }] });

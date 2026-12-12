@@ -17,7 +17,7 @@
  * (clap.webview/3, bytes both ways).
  */
 import { ClapHost, inBlock, type ClapEvent } from './host.js';
-import { dialectOf, inDialect, onPort } from './notes.js';
+import { NOTE_DIALECT, dialectOf, inDialect, onPort } from './notes.js';
 import type { ChainPlugin, WorkletMessage, WorkletPage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
@@ -32,6 +32,9 @@ const BLOCK = 128;
 /** What one plugin of the chain passes the next: its notes (in the dialect the next one takes, null: none), its sound. */
 interface Link {
   notes: 'clap' | 'midi' | null;
+  /** Whether it takes MIDI too: else a MIDI event the one before sends (a control change) is dropped, not passed —
+   *  a port is sent only the dialects it lists (note-ports.h). */
+  midi: boolean;
   sound: boolean;
 }
 /** What a plugin after the first hears: the one before it (its key), which of its note output ports (-1: all of them,
@@ -302,7 +305,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         // (the notes the one it hears sent this block — of its port, where it hears one — on its first note port, in
         // its dialect, with the main thread's)
         const heard = feed.port < 0 ? sent[j] : onPort(sent[j], feed.port);
-        const notes = feed.notes ? inDialect(heard.map((n) => ({ ...n, port: 0 })), feed.notes) : [];
+        const notes = feed.notes ? inDialect(heard.map((n) => ({ ...n, port: 0 })), feed.notes).filter((n) => feed.midi || n.type !== 'midi') : [];
         const ins = feed.sound ? channels(played[j], chain[i].audioIn) : channels([], chain[i].audioIn);
         played.push(chain[i].process([...events[i], ...notes].sort((a, b) => a.time - b.time), ins));
         sent.push(chain[i].sentNotes());
@@ -340,13 +343,14 @@ function linkOf(before: ClapHost, next: ClapHost, outPort: number): Link {
   const out = before.noteOutPorts[Math.max(outPort, 0)];
   const port = next.notePorts[0];
   let notes: Link['notes'] = null;
+  const midi = !!port && (port.supported & NOTE_DIALECT.midi) !== 0;
   if (out && port) {
     if (dialectOf(out) !== 'clap') throw new Error(`"${a}" sends its notes as MIDI — this host passes CLAP's note events on`);
     notes = dialectOf(port);
     if (!notes) throw new Error(`"${b}" takes notes neither as CLAP's nor as MIDI — it cannot play "${a}"'s`);
   }
   const sound = before.audioOut > 0 && next.audioIn > 0;
-  if (notes || sound) return { notes, sound };
+  if (notes || sound) return { notes, midi, sound };
   if (port)
     throw new Error(before.audioOut > 0
       ? `"${a}" sends no notes (no note output port), only sound — "${b}" takes no sound, it would hear none`
