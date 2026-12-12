@@ -657,11 +657,11 @@ export class ClapHost {
       const n = this.fn(this.u32(notes))(this.plugin, true);
       const info = this.take(268);
       for (let i = 0; i < n; i++)
-        if (this.fn(this.u32(notes + 4))(this.plugin, i, true, info)) this.notePorts.push({ supported: this.u32(info + 4), preferred: this.u32(info + 8) });
+        if (this.fn(this.u32(notes + 4))(this.plugin, i, true, info)) this.notePorts.push(this.notePortOf(info));
       // …and every note output port's (a note effect's: what it sends, sentNotes)
       const m = this.fn(this.u32(notes))(this.plugin, false);
       for (let i = 0; i < m; i++)
-        if (this.fn(this.u32(notes + 4))(this.plugin, i, false, info)) this.noteOutPorts.push({ supported: this.u32(info + 4), preferred: this.u32(info + 8) });
+        if (this.fn(this.u32(notes + 4))(this.plugin, i, false, info)) this.noteOutPorts.push(this.notePortOf(info));
       this.give(info);
     }
     this.notes = this.notePorts.length > 0;
@@ -1482,6 +1482,11 @@ export class ClapHost {
   private fn(i: number): any {
     this.alive('a call of the plugin');
     return this.x.table.get(i);
+  }
+  /** A note port of the plugin, from its clap_note_port_info: supported_dialects at 4, preferred_dialect at 8, its
+   *  name (CLAP_NAME_SIZE chars) at 12. */
+  private notePortOf(info: number): NotePort {
+    return { supported: this.u32(info + 4), preferred: this.u32(info + 8), name: this.cstr(info + 12) };
   }
   private cstr(p: number): string {
     const b = new Uint8Array(this.x.memory.buffer);

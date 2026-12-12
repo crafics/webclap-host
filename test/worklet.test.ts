@@ -14,6 +14,9 @@ const PLUGINS = path.join(import.meta.dirname, 'plugins/clack');
 const SYNTH = path.join(PLUGINS, 'clack_plugin_polysynth.wasm');
 const GAIN = path.join(PLUGINS, 'clack_plugin_gain.wasm');
 /** A note effect (FaustWave's, test/plugins/faustwave/up-a-third.dsp): key 60 in, key 64 out. */
+/** A note effect of two parts (test/plugins/faustwave/two-parts.dsp): key 60 in, 64 out on its first note output port;
+ *  key 62 in, 67 out on its second. */
+const TWO = path.join(import.meta.dirname, 'plugins/faustwave/two-parts.wclap.tar.gz');
 const THIRD = path.join(import.meta.dirname, 'plugins/faustwave/up-a-third.wclap.tar.gz');
 
 type Processor = { port: MessagePort; process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
@@ -406,7 +409,10 @@ describe.skipIf(!existsSync(SYNTH))('the worklet: the pages of a chain', () => {
     w.send({ type: 'load', module, after: [{ module }, { module: new Uint8Array(readFileSync(SYNTH)) }] });
     const l = (await w.next('loaded')) as WorkletLoaded;
     expect(l.page).toMatchObject({ uri: expect.stringMatching(/index\.html$/) });
-    expect(l.after).toEqual([{ key: w.key(1), name: 'Up a Third', page: l.page }, { key: w.key(2), name: 'Clack PolySynth Example', page: null }]);
+    expect(l.after).toEqual([
+      { key: w.key(1), name: 'Up a Third', page: l.page, from: w.key(0), port: -1 },
+      { key: w.key(2), name: 'Clack PolySynth Example', page: null, from: w.key(1), port: -1 },
+    ]);
     expect(new Set([l.key, ...l.after.map((a) => a.key)]).size).toBe(3);
     w.heard.length = 0;
     // (the page asks — FaustWave's page protocol: one byte 0 — and the plugin answers its state)
@@ -574,6 +580,85 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: what keep
     w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }] });
     await w.settle();
     expect(w.heard).toEqual([{ type: 'refused', to: 'events', error: 'no plugin loaded' }]);
+    w.close();
+  });
+});
+
+describe.skipIf(!existsSync(SYNTH) || !existsSync(TWO))('the worklet: branches — a note effect\'s ports, each its own instrument', () => {
+  const on = (key: number) => ({ type: 'events' as const, events: [{ time: 0, type: 'on' as const, key, velocity: 0.9 }] });
+  /** The two parts loaded, a branch each of `ports` (each the synth); then `keys` played into it — its blocks. */
+  const played = async (ports: number[], keys: number[]) => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(TWO)));
+    const w = made();
+    w.send({ type: 'load', module, branches: ports.map((port) => ({ port, plugins: [{ module: new Uint8Array(readFileSync(SYNTH)) }] })) });
+    const l = (await w.next('loaded')) as WorkletLoaded;
+    for (const k of keys) w.send(on(k));
+    await w.settle();
+    const bs = w.blocks(8);
+    w.close();
+    return { l, bs };
+  };
+
+  it("each branch hears its port's notes alone: the part on the second port sounds through its branch, the first's not — loaded says what each hears", async () => {
+    const first = await played([1], [60]);
+    expect(first.l.after).toEqual([{ key: expect.any(Number), name: 'Clack PolySynth Example', page: null, from: first.l.key, port: 1 }]);
+    expect(peak(first.bs)).toBe(0);
+    expect(peak((await played([1], [62])).bs)).toBeGreaterThan(0.01);
+    expect(peak((await played([0], [60])).bs)).toBeGreaterThan(0.01);
+    expect(peak((await played([0], [62])).bs)).toBe(0);
+  });
+
+  it('what sounds is the ends of the branches together: both parts at once, the sum of each alone', async () => {
+    const one = (await played([0, 1], [60])).bs;
+    const two = (await played([0, 1], [62])).bs;
+    const both = (await played([0, 1], [60, 62])).bs;
+    expect(peak(one)).toBeGreaterThan(0.01);
+    expect(peak(two)).toBeGreaterThan(0.01);
+    const off = Math.max(...both.map((b, i) => Math.max(...b.map((v, j) => Math.abs(v - one[i][j] - two[i][j])))));
+    expect(off).toBeLessThan(1e-6);
+  });
+
+  it("a branch's instrument swapped plays its port's notes; taken out, its branch is gone — the other plays on", async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(TWO)));
+    const w = made();
+    const synth = () => ({ module: new Uint8Array(readFileSync(SYNTH)) });
+    w.send({ type: 'load', module, branches: [{ port: 0, plugins: [synth()] }, { port: 1, plugins: [synth()] }] });
+    await w.next('loaded');
+    w.heard.length = 0;
+    w.send({ type: 'swap', key: w.key(2), ...synth() });
+    const swapped = (await w.next('loaded')) as WorkletLoaded;
+    expect(swapped.after.map((a) => [a.from, a.port])).toEqual([[swapped.key, 0], [swapped.key, 1]]);
+    w.send(on(62));
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    w.heard.length = 0;
+    w.send({ type: 'remove', key: w.key(2) });
+    const cut = (await w.next('loaded')) as WorkletLoaded;
+    expect(cut.after.map((a) => a.port)).toEqual([0]);
+    w.send(on(60));
+    await w.settle();
+    expect(peak(w.blocks(8))).toBeGreaterThan(0.01);
+    w.close();
+  });
+
+  it('refused: a branch of a port the plugin has not, a port twice, a chain both after and in branches — and a plugin added with no key to a chain of branches (it has no one end)', async () => {
+    const { module } = await bundleOf(new Uint8Array(readFileSync(TWO)));
+    const synth = () => ({ module: new Uint8Array(readFileSync(SYNTH)) });
+    const failed = async (m: Sent) => {
+      const w = made();
+      w.send(m);
+      const r = await w.next('failed');
+      w.close();
+      return (r as { error: string }).error;
+    };
+    expect(await failed({ type: 'load', module, branches: [{ port: 2, plugins: [synth()] }] })).toMatch(/no note output port 2 — it has 2/);
+    expect(await failed({ type: 'load', module, branches: [{ port: 1, plugins: [synth()] }, { port: 1, plugins: [synth()] }] })).toMatch(/a note output port each — not 1/);
+    expect(await failed({ type: 'load', module, after: [synth()], branches: [{ port: 1, plugins: [synth()] }] })).toMatch(/not both/);
+    const w = made();
+    w.send({ type: 'load', module, branches: [{ port: 0, plugins: [synth()] }] });
+    await w.next('loaded');
+    w.send({ type: 'swap', ...synth() });
+    expect(await w.next('refused')).toMatchObject({ to: 'swap', error: expect.stringMatching(/no one end/) });
     w.close();
   });
 });
