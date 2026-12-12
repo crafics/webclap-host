@@ -10,6 +10,14 @@ export interface ChainPlugin {
   pluginId?: string;
 }
 
+/** A branch of the chain: the plugins one note output port of the first plugin feeds, in order — a note effect whose
+ *  parts send on ports of their own (a sequencer's tracks), each part played by its own instrument (note-ports.h: a
+ *  plugin's ports, as many as it has; events.h: a note's port_index). */
+export interface ChainBranch {
+  port: number;
+  plugins: ChainPlugin[];
+}
+
 /** What the main thread tells the worklet (`@faustwave/webclap-host/worklet`, processor `webclap-host`) over its port.
  *  A request (`load`, `swap`, `remove`) carries an `id` of the caller's, and its answer the same `id` — as WebCLAP's
  *  reference host answers its requests. A plugin of the chain is named by its `key` (said in `loaded`): a plugin keeps
@@ -19,10 +27,11 @@ export type WorkletMessage =
    *  `after`: the plugins after it, in order, each played in the same block — what the last one plays is what sounds.
    *  Each passes the next what it sends and the next takes: its notes (clap.note-ports, an output → an input), its sound
    *  (clap.audio-ports, out → in), or both; a chain where one passes nothing is refused (a note effect → an instrument
-   *  → an effect: notes, then sound). */
-  | ({ type: 'load'; id: number; after?: ChainPlugin[] } & ChainPlugin)
+   *  → an effect: notes, then sound). `branches` instead: a chain each of the first plugin's note output ports named,
+   *  fed the notes of that port alone — what the ends of the branches play, together, is what sounds. */
+  | ({ type: 'load'; id: number; after?: ChainPlugin[]; branches?: ChainBranch[] } & ChainPlugin)
   /** Another plugin in place of the one after the first with `key` — none given: one added at the chain's end (the
-   *  first is not swapped: it is loaded). The others play on as they are — answered `loaded`, or `refused` (the one
+   *  first is not swapped: it is loaded; a chain of branches has no one end: refused). The others play on as they are — answered `loaded`, or `refused` (the one
    *  before plays on). */
   | ({ type: 'swap'; id: number; key?: number } & ChainPlugin)
   /** The plugin after the first with `key` goes, the one before it passing what it sends to the one after it —
@@ -46,7 +55,8 @@ export type WorkletPage = { uri: string; width: number; height: number } | null;
 
 /** What the plugin says of itself once loaded — the answer to the request `id`: its key, its name (its descriptor's),
  *  whether it takes notes (clap.note-ports), its channels of sound in and out (clap.audio-ports, the first port each),
- *  its page; the plugins after it, in order: their keys, names and pages. */
+ *  its page; the plugins after it, in order: their keys, names and pages, and what each hears — the key of the one before
+ *  it, and its note output port it is fed (-1: every one, as in a chain without branches). */
 export interface WorkletLoaded {
   type: 'loaded';
   id: number;
@@ -56,7 +66,7 @@ export interface WorkletLoaded {
   audioIn: number;
   audioOut: number;
   page: WorkletPage;
-  after: { key: number; name: string; page: WorkletPage }[];
+  after: { key: number; name: string; page: WorkletPage; from: number; port: number }[];
 }
 
 /** What the worklet tells the main thread. */

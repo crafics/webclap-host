@@ -96,15 +96,17 @@ export function toMidi(e: ClapEvent): Bytes[] {
 }
 
 /** A note port as it declares itself (clap_note_port_info). */
+/** A note port as the plugin says it (clap_note_port_info): its dialects, the one it prefers, its name. */
 export interface NotePort {
   supported: number;
   preferred: number;
+  name: string;
 }
 
 /** The dialect a host sends a note port: the one it prefers, where that is CLAP's or MIDI's — a port may name a dialect
  *  among its supported it does not play (Simple Sine, openDAW Commons: CLAP and MIDI, silent with MIDI; measured
  *  27.11.) —, else CLAP's ("the preferred way", events.h), else MIDI; null: neither. */
-export function dialectOf(port: NotePort): 'midi' | 'clap' | null {
+export function dialectOf(port: Pick<NotePort, 'supported' | 'preferred'>): 'midi' | 'clap' | null {
   const preferred = port.preferred & port.supported;
   if (preferred === NOTE_DIALECT.clap) return 'clap';
   if (preferred === NOTE_DIALECT.midi) return 'midi';

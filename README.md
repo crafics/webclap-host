@@ -95,7 +95,7 @@ A plugin swapped or taken out ends every note of the ones after it that it passe
 (every note off, in each one's dialect: a wildcard NOTE_OFF — events.h —, MIDI's All Notes Off).
 
 ```ts
-send({ type: 'load', id: 1, module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: key, …, after: [{ key, name, page }, …]
+send({ type: 'load', id: 1, module: arp, after: [{ module: synth }, { module: reverb }] }); // loaded: key, …, after: [{ key, name, page, from, port }, …]
 send({ type: 'events', key: reverb, events: [{ time: 0, type: 'param', id: 1, value: 0.4 }] }); // the reverb's (its key from loaded)
 send({ type: 'swap', id: 2, key: synth, module: other }); // another instrument — the others play on as they are; loaded, or refused
 send({ type: 'swap', id: 3, module: delay }); // no key: added at the end
@@ -105,6 +105,18 @@ send({ type: 'remove', id: 4, key: delay }); // taken out again — the one befo
 A chain where a plugin passes the next nothing it takes — an effect before an instrument, a note effect that sends MIDI,
 an instrument after a note effect that takes no notes — is `failed` at load, and none of it plays; a swap that would
 make one is `refused`, and the one before plays on.
+
+Or the chain branches after the first plugin, a branch per note output port it has (note-ports.h: as many as it says;
+events.h: each note's `port_index`) — a sequencer's tracks, each played by its own instrument: `branches` in place of
+`after`, each branch fed the notes of its port alone; what the ends of the branches play, together, is what sounds.
+`loaded` says of each plugin after the first the key of the one it hears (`from`) and the port (`port`; -1: every
+one, as in a plain chain). A plugin in a branch is swapped and taken out as in a chain; one added with no key is
+`refused` — the branches have no one end. A port the plugin has not, a port twice, `after` and `branches` both:
+`failed` at load. `notePorts` and `noteOutPorts` say each port's dialects and its name.
+
+```ts
+send({ type: 'load', id: 5, module: sequencer, branches: [{ port: 0, plugins: [{ module: bass }] }, { port: 2, plugins: [{ module: drums }] }] });
+```
 
 ## What a plugin is
 
