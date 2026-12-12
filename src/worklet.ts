@@ -17,7 +17,7 @@
  * (clap.webview/3, bytes both ways).
  */
 import { ClapHost, inBlock, type ClapEvent } from './host.js';
-import { dialectOf, inDialect } from './notes.js';
+import { dialectOf, inDialect, onPort } from './notes.js';
 import type { ChainPlugin, WorkletMessage, WorkletPage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
@@ -301,7 +301,7 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         const j = this.keys.indexOf(feed.from);
         // (the notes the one it hears sent this block — of its port, where it hears one — on its first note port, in
         // its dialect, with the main thread's)
-        const heard = feed.port < 0 ? sent[j] : sent[j].filter((n) => n.port === feed.port);
+        const heard = feed.port < 0 ? sent[j] : onPort(sent[j], feed.port);
         const notes = feed.notes ? inDialect(heard.map((n) => ({ ...n, port: 0 })), feed.notes) : [];
         const ins = feed.sound ? channels(played[j], chain[i].audioIn) : channels([], chain[i].audioIn);
         played.push(chain[i].process([...events[i], ...notes].sort((a, b) => a.time - b.time), ins));

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bundleOf } from '../src/bundle.js';
 import { ClapHost } from '../src/host.js';
-import { BEND_RANGE, dialectOf, fromMidi, inDialect, NOTE_DIALECT, toMidi } from '../src/notes.js';
+import { BEND_RANGE, dialectOf, fromMidi, inDialect, NOTE_DIALECT, onPort, toMidi } from '../src/notes.js';
 
 describe('MIDI 1.0 -> CLAP (clap-wrapper auv2 process.cpp)', () => {
   it('a note on and off are CLAP notes, velocity 0..1; a note on of velocity 0 is the off', () => {
@@ -114,5 +114,17 @@ describe('a plugin of CLAP\'s note dialect alone (clack polysynth, MIT/Apache)',
   });
   it('takes a note expression as the host writes it', () => {
     expect(play([...inDialect(on, 'clap'), { time: 3, type: 'expression', expression: 'tuning', key: -1, channel: 0, value: 1 }])).toBeGreaterThan(0.05);
+  });
+});
+
+describe('a branch\'s notes (onPort): of its port, and those for every port', () => {
+  it('keeps its port\'s and the wildcard\'s (events.h: port_index -1) — an off for every note reaches each branch', () => {
+    const sent = [
+      { time: 0, type: 'on' as const, key: 60, port: 0 },
+      { time: 1, type: 'on' as const, key: 62, port: 1 },
+      { time: 2, type: 'off' as const, key: -1, port: -1 },
+    ];
+    expect(onPort(sent, 1).map((n) => n.time)).toEqual([1, 2]);
+    expect(onPort(sent, 0).map((n) => n.time)).toEqual([0, 2]);
   });
 });

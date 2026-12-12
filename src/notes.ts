@@ -116,6 +116,12 @@ export function dialectOf(port: Pick<NotePort, 'supported' | 'preferred'>): 'mid
 /** Events as a port of that dialect takes them — each once, never both ways (events.h): in MIDI every note and
  *  expression as its MIDI message; in CLAP's every MIDI message that has a CLAP event as that, the rest (controllers,
  *  program, clock) as MIDI, which CLAP keeps for them. */
+/** The notes of a plugin's note output port `port` — with those for every port (events.h: a port_index of -1, a
+ *  wildcard: a note off or choke that ends every note it began). */
+export function onPort<N extends { port?: number }>(notes: readonly N[], port: number): N[] {
+  return notes.filter((n) => n.port === port || (n.port ?? -1) < 0);
+}
+
 export function inDialect(events: readonly ClapEvent[], dialect: 'midi' | 'clap'): ClapEvent[] {
   const out: ClapEvent[] = [];
   for (const e of events) {
