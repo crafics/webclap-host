@@ -4,6 +4,7 @@
  */
 export { ClapHost, type ClapEvent, type ClapInfo, type ClapInfoParam, type ClapNote, type ClapOut, type ClapSent, type ClapParam, type ClapPreset, type ClapPresetProvider, type ClapTransport } from './host.js';
 export { pagePath } from './page.js';
+export { openHost, type BrowserHost, type HostedPlugin } from './browser.js';
 export type { WorkletMessage, WorkletReply, WorkletLoaded } from './workletMessages.js';
 export { renderOffline, type OfflineRender } from './offline.js';
 export { validate, type ValidationResult, type ValidationStatus } from './validate.js';
