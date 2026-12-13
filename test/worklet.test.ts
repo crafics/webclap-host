@@ -95,6 +95,35 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     w.close();
   });
 
+  it('events with a time sound in the block that time falls in, on its frame — not before; a time past: the next block', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const w = made();
+    w.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await w.next('loaded');
+    g.currentTime = 10;
+    // (block 5 from now begins at 10 + 5 * 128 / 48000; the note 64 frames into it)
+    w.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }], at: 10 + (5 * 128 + 64) / 48000 });
+    await w.settle();
+    const played: Float32Array[] = [];
+    for (let i = 0; i < 8; i++) {
+      g.currentTime = 10 + (i * 128) / 48000;
+      played.push(...w.blocks(1));
+    }
+    expect(peak(played.slice(0, 5))).toBe(0);
+    expect(Math.max(...played[5].slice(0, 64).map(Math.abs))).toBe(0);
+    expect(peak(played.slice(5))).toBeGreaterThan(0.01);
+    w.close();
+    const v = made();
+    v.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await v.next('loaded');
+    v.send({ type: 'events', events: [{ time: 0, type: 'on', key: 62, velocity: 0.9 }], at: 3 });
+    await v.settle();
+    expect(peak(v.blocks(4))).toBeGreaterThan(0.01);
+    v.send({ type: 'events', events: [{ time: 0, type: 'on', key: 62, velocity: 0.9 }], at: Number.NaN });
+    expect(await v.next('refused')).toMatchObject({ type: 'refused', to: 'events' });
+    v.close();
+  });
+
   it('an effect plays its input through; a mono source feeds every channel it takes', async () => {
     const w = made();
     w.send({ type: 'load', module: new Uint8Array(readFileSync(GAIN)) });

@@ -52,8 +52,9 @@ export interface BrowserHost {
   takes: { notes: boolean; sound: number };
   /** The first plugin, then the instruments in the order it names them. */
   plugins: HostedPlugin[];
-  /** Events for the next block, for one of the plugins (the first, when none is given). */
-  events(events: ClapEvent[], plugin?: HostedPlugin): void;
+  /** Events for one of the plugins (the first, when none is given): for the next block, or — `at`, seconds on the
+   *  context's clock — on the frame of that time. */
+  events(events: ClapEvent[], plugin?: HostedPlugin, at?: number): void;
   /** Controls set by their addresses (a control a plugin's voices and its effect both use is two params at one
    *  address: both are set). `fromStart`: every other control back where it stands at first. */
   set(values: Record<string, number>, o?: { plugin?: HostedPlugin; fromStart?: boolean }): void;
@@ -237,7 +238,7 @@ export async function openHost(o: {
     takes: { notes: loaded.notes, sound: loaded.audioIn },
     plugins,
     beat,
-    events: (events, plugin = plugins[0]) => send({ type: 'events', events, key: plugin.key }),
+    events: (events, plugin = plugins[0], at) => send({ type: 'events', events, key: plugin.key, ...(at === undefined ? {} : { at }) }),
     set,
     transport,
     play,
