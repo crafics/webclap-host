@@ -192,6 +192,8 @@ host.show(frame, room);                          // the plugin's page; host.plug
 host.set({ '/Name/group/control': 0.5 }, { fromStart: true });
 host.transport(true, 120);                       // host.beat(): where it is
 host.events([{ time: 0, type: 'on', key: 60 }]);
+host.play(phrase, { rate: 0.75, loop: () => true });   // a demo of the plugin's page.json: its notes by beat; host.stop()
+const end = await host.midi((names) => {});      // a MIDI keyboard's notes to the plugin; end() stops listening
 ```
 
 `instruments`: a note effect of parts (a sequencer's lanes) names the instrument of each note output port

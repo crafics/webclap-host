@@ -34,6 +34,16 @@ export interface HostedPlugin {
   page: { path: string; width: number; height: number } | null;
 }
 
+/** A phrase to play: its tempo and length in beats, its notes — each its beat, key, length in beats and velocity (0.8
+ *  unless given) —, and the controls it sets, by their addresses (a plugin's demo, as its package's page.json holds it).
+ *  Without notes: a plugin that plays itself in time with its host (a sequencer) — its controls set, the transport run. */
+export interface Phrase {
+  bpm: number;
+  beats: number;
+  notes?: [at: number, key: number, beats: number, velocity?: number][];
+  values?: Record<string, number>;
+}
+
 export interface BrowserHost {
   node: AudioWorkletNode;
   /** The first plugin, then the instruments in the order it names them. */
@@ -47,6 +57,17 @@ export interface BrowserHost {
   transport(playing: boolean, bpm: number): void;
   /** The beat it is at, followed by the context's time — null: it stands. */
   beat(): number | null;
+  /** A phrase played by the first plugin: every control from where it stands at first, the phrase's over that; the
+   *  transport at the phrase's tempo times `rate`; each note sent as its beat comes (the worklet plays an event on its
+   *  next block). Round and round while `loop()` says so (asked at each end) — else once, then `ended`. A tempo
+   *  changed while it plays: `transport(true, bpm)`. */
+  play(phrase: Phrase, o?: { rate?: number; loop?: () => boolean; ended?: () => void }): void;
+  /** What plays stops: the notes sounding ended, the transport standing. */
+  stop(): void;
+  /** The notes of the MIDI inputs (a keyboard, pads) played by the first plugin, as they come — the browser asks the
+   *  player's leave (rejects when it gives none). `inputs`: the devices' names, at first and whenever one comes or
+   *  goes. Resolves to what ends the listening. */
+  midi(inputs: (names: string[]) => void): Promise<() => void>;
   /** A plugin's page in `frame`, at the size the plugin gives, the whole frame scaled into `room` (a frame positioned
    *  at the room's centre: `position: absolute; left: 50%; top: 50%; transform-origin: 0 0`). The page's messages
    *  reach the plugin, the plugin's its page. */
@@ -125,22 +146,85 @@ export async function openHost(o: {
 
   let clock: { at: number; beat: number; bpm: number } | null = null;
   const beat = (): number | null => (clock ? clock.beat + ((ctx.currentTime - clock.at) * clock.bpm) / 60 : null);
+  const transport = (playing: boolean, bpm: number): void => {
+    send({ type: 'transport', playing, bpm });
+    clock = playing ? { at: ctx.currentTime, beat: beat() ?? 0, bpm } : null;
+  };
+  const set: BrowserHost['set'] = (values, { plugin = plugins[0], fromStart = false } = {}) => {
+    const to = new Map<number, number>();
+    const controls = plugin.about.params ?? [];
+    if (fromStart) for (const c of controls) if (!c.hidden) to.set(c.id, c.init);
+    for (const c of controls) if (c.address in values) to.set(c.id, values[c.address]);
+    if (to.size) send({ type: 'events', events: [...to].map(([id, value]) => ({ time: 0, type: 'param', id, value })), key: plugin.key });
+  };
+  let timer: ReturnType<typeof setInterval> | undefined, ending: ReturnType<typeof setTimeout> | undefined;
+  let sounding = new Set<number>();
+  const stop = (): void => {
+    clearInterval(timer);
+    clearTimeout(ending);
+    if (sounding.size) send({ type: 'events', events: [...sounding].map((key) => ({ time: 0, type: 'off', key })), key: plugins[0].key });
+    sounding = new Set();
+    if (clock) transport(false, clock.bpm);
+  };
+  const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended } = {}) => {
+    stop();
+    set(phrase.values ?? {}, { fromStart: true });
+    // every note's on and off by beat, an off before an on at one beat (a note again: off, then on)
+    const events = (phrase.notes ?? [])
+      .flatMap(([at, key, beats, velocity = 0.8]) => [{ t: at, on: true, key, velocity }, { t: Math.min(at + beats, phrase.beats) - 0.01, on: false, key, velocity }])
+      .sort((a, b) => a.t - b.t || Number(a.on) - Number(b.on));
+    transport(true, phrase.bpm * rate);
+    if (!events.length) return;
+    let next = 0, round = 0;
+    timer = setInterval(() => {
+      const now = beat()!;
+      while (round * phrase.beats + events[next].t <= now) {
+        const e = events[next];
+        // (a note long past — the tab was hidden — is skipped; its end still sent)
+        const late = now - (round * phrase.beats + e.t) > 0.25;
+        if (e.on ? !late : sounding.has(e.key)) {
+          if (e.on) sounding.add(e.key);
+          else sounding.delete(e.key);
+          send({ type: 'events', events: [{ time: 0, type: e.on ? 'on' : 'off', key: e.key, velocity: e.velocity }], key: plugins[0].key });
+        }
+        if (++next === events.length) {
+          next = 0;
+          round++;
+          // (once only: it ends with the phrase — what rings, rings out)
+          if (!loop()) {
+            clearInterval(timer);
+            ending = setTimeout(() => { stop(); ended?.(); }, Math.max(0, ((round * phrase.beats - now) * 60) / clock!.bpm) * 1000);
+            break;
+          }
+        }
+      }
+    }, 10);
+  };
+  const midi: BrowserHost['midi'] = async (inputs) => {
+    const access = await navigator.requestMIDIAccess();
+    const heard = ({ data }: MIDIMessageEvent): void => {
+      if (!data) return;
+      const [status, key, velocity = 0] = data, kind = status & 0xf0;
+      if (kind === 0x90 || kind === 0x80) send({ type: 'events', events: [{ time: 0, type: kind === 0x90 && velocity > 0 ? 'on' : 'off', key, velocity: velocity / 127 }], key: plugins[0].key });
+    };
+    const listen = (): void => inputs([...access.inputs.values()].map((i) => ((i.onmidimessage = heard), i.name ?? 'a MIDI input')));
+    access.onstatechange = listen;
+    listen();
+    return () => {
+      access.onstatechange = null;
+      for (const i of access.inputs.values()) i.onmidimessage = null;
+    };
+  };
   return {
     node,
     plugins,
     beat,
     events: (events, plugin = plugins[0]) => send({ type: 'events', events, key: plugin.key }),
-    set(values, { plugin = plugins[0], fromStart = false } = {}) {
-      const to = new Map<number, number>();
-      const controls = plugin.about.params ?? [];
-      if (fromStart) for (const c of controls) if (!c.hidden) to.set(c.id, c.init);
-      for (const c of controls) if (c.address in values) to.set(c.id, values[c.address]);
-      if (to.size) send({ type: 'events', events: [...to].map(([id, value]) => ({ time: 0, type: 'param', id, value })), key: plugin.key });
-    },
-    transport(playing, bpm) {
-      send({ type: 'transport', playing, bpm });
-      clock = playing ? { at: ctx.currentTime, beat: beat() ?? 0, bpm } : null;
-    },
+    set,
+    transport,
+    play,
+    stop,
+    midi,
     show(frame, room, plugin = plugins[0]) {
       if (!plugin.page) throw new Error(`${plugin.name} has no page`);
       const { path, width, height } = plugin.page;
