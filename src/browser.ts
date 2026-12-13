@@ -77,6 +77,11 @@ export interface BrowserHost {
    *  at the room's centre: `position: absolute; left: 50%; top: 50%; transform-origin: 0 0`). The page's messages
    *  reach the plugin, the plugin's its page. */
   show(frame: HTMLIFrameElement, room: HTMLElement, plugin?: HostedPlugin): void;
+  /** What a plugin tells its page, heard by the host too (the same bytes, before its frame gets them) — a host that
+   *  shows what the plugin does without showing its page: a level, a light, a world that follows the sound. */
+  heard(cb: (bytes: ArrayBuffer, plugin: HostedPlugin) => void): void;
+  /** What its page would tell a plugin, told by the host (to ask how it stands, as its page does every picture). */
+  tell(bytes: Uint8Array, plugin?: HostedPlugin): void;
 }
 
 const json = async (url: URL): Promise<Record<string, unknown>> => {
@@ -120,13 +125,17 @@ export async function openHost(o: {
 
   /** The frame each plugin's page is shown in, by the plugin's key. */
   const frames = new Map<number, HTMLIFrameElement>();
+  let hears: ((bytes: ArrayBuffer, key: number) => void) | null = null;
   const loaded = await new Promise<WorkletLoaded>((resolve, reject) => {
     node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
       const d = e.data;
       if (d.type === 'loaded') resolve(d);
       else if (d.type === 'failed') reject(new Error(d.error));
       // what a plugin sends its page: to its frame, on this origin only (none shown: nobody to tell)
-      else if (d.type === 'toPage') frames.get(d.key)?.contentWindow?.postMessage(d.bytes, location.origin, [d.bytes]);
+      else if (d.type === 'toPage') {
+        hears?.(d.bytes, d.key);
+        frames.get(d.key)?.contentWindow?.postMessage(d.bytes, location.origin, [d.bytes]);
+      }
       else if (d.type === 'stopped') o.stopped?.(d.name, d.error);
     };
     send({ type: 'load', id: 1, module: modules[0], ...(named.length ? { branches: named.map((i, n) => ({ port: i.port, plugins: [{ module: modules[n + 1] }] })) } : {}) });
@@ -234,6 +243,16 @@ export async function openHost(o: {
     play,
     stop,
     midi,
+    heard(cb) {
+      hears = (bytes, key) => {
+        const p = plugins.find((x) => x.key === key);
+        if (p) cb(bytes, p);
+      };
+    },
+    tell: (bytes, plugin = plugins[0]) => {
+      const b = bytes.slice().buffer;
+      send({ type: 'fromPage', bytes: b, key: plugin.key }, [b]);
+    },
     show(frame, room, plugin = plugins[0]) {
       if (!plugin.page) throw new Error(`${plugin.name} has no page`);
       const { path, width, height } = plugin.page;
