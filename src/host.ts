@@ -62,7 +62,8 @@ export type ClapEvent =
    *  channel, port and noteId -1 (unless given: every one). */
   | { time: number; type: 'expression'; expression: NoteExpression; value: number; key?: number; channel?: number; port?: number; noteId?: number }
   | { time: number; type: 'param'; id: number; value: number }
-  | { time: number; type: 'midi'; data: [number, number, number] }
+  /** A MIDI 1.0 message (clap_event_midi): on the plugin's note port `port` (0 unless given). */
+  | { time: number; type: 'midi'; data: [number, number, number]; port?: number }
   /** Any CLAP event as its bytes (its header included, at most EVENT_SIZE) — what a host that tests the plugin sends. */
   | { time: number; type: 'raw'; bytes: Uint8Array };
 
@@ -86,6 +87,9 @@ export interface ClapTransport {
 
 /** A note event (on, off, choke) — of the host's or of a plugin's note output. */
 export type ClapNote = Extract<ClapEvent, { type: 'on' | 'off' | 'choke' }>;
+/** What a plugin's note output sends: its notes, and the MIDI messages it sends beside them (a controller: CLAP has
+ *  none of its own, events.h). */
+export type ClapSent = ClapNote | Extract<ClapEvent, { type: 'midi' }>;
 
 /** What the plugin told the host in a block or a flush: a value, or a gesture's begin or end. */
 export type ClapOut = { type: 'value'; id: number; value: number } | { type: 'begin' | 'end'; id: number };
@@ -382,9 +386,9 @@ export class ClapHost {
   /** Every event the plugin pushed in the last block (or since, outside one; until `pushed()`): its time, type and
    *  space (a testing host checks them). */
   private outRaw: { time: number; type: number; space: number }[] = [];
-  /** The notes the plugin sent in the last block (a note port's output — a note effect's, `notes()`), as a host passes
-   *  them on: the input events' shape (sentNotes). */
-  private outNotes: ClapNote[] = [];
+  /** The notes and MIDI messages the plugin sent in the last block (a note port's output — a note effect's,
+   *  `notes()`), as a host passes them on: the input events' shape (sentNotes). */
+  private outNotes: ClapSent[] = [];
   /** At most this many bytes a state stream moves in one call (0: all asked) — a host that reads or writes in pieces. */
   streamChunk = 0;
   private outList = 0;
@@ -450,6 +454,11 @@ export class ClapHost {
               port: d.getInt16(e + 20, true),
               noteId: d.getInt32(e + 16, true),
             });
+          }
+          // a MIDI message (clap_event_midi): its port and its three bytes
+          if (space === CLAP_CORE_SPACE && type === CLAP_EVENT.midi) {
+            const b = new Uint8Array(this.x.memory.buffer, e + 18, 3);
+            this.outNotes.push({ time, type: 'midi', data: [b[0], b[1], b[2]], port: d.getUint16(e + 16, true) });
           }
           if (type === 5 && this.readonlyIds.has(id)) this.outputValues.set(id, d.getFloat64(e + 40, true));
           else if (type === 5) this.tell({ type: 'value', id, value: d.getFloat64(e + 40, true) });
@@ -984,9 +993,9 @@ export class ClapHost {
     this.outRaw = [];
     return out;
   }
-  /** The notes the plugin sent in the last block (its note output port's — a note effect's), in its order: the shape
-   *  `process` takes, so a host hands them to the plugin after it — taken. */
-  sentNotes(): ClapNote[] {
+  /** The notes the plugin sent in the last block (its note output port's — a note effect's), and the MIDI messages
+   *  beside them, in its order: the shape `process` takes, so a host hands them to the plugin after it — taken. */
+  sentNotes(): ClapSent[] {
     const out = this.outNotes;
     this.outNotes = [];
     return out;
@@ -1551,7 +1560,7 @@ export class ClapHost {
     }
     if (e.type === 'expression' && !Object.hasOwn(NOTE_EXPRESSION, e.expression)) throw new Error(`a note expression ${String(e.expression)} (notes.ts NOTE_EXPRESSION)`);
     if (e.type === 'param') writeParam(d, at, e.time, e.id, e.value);
-    else if (e.type === 'midi') writeMidi(d, at, e.time, 0, e.data);
+    else if (e.type === 'midi') writeMidi(d, at, e.time, e.port ?? 0, e.data);
     else if (e.type === 'expression')
       writeExpression(d, at, e.time, { noteId: e.noteId ?? -1, port: e.port ?? -1, channel: e.channel ?? -1, key: e.key ?? -1 }, NOTE_EXPRESSION[e.expression], e.value);
     else if (e.type === 'on' || e.type === 'off' || e.type === 'choke') {
