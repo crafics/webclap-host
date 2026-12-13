@@ -45,7 +45,11 @@ export interface Phrase {
 }
 
 export interface BrowserHost {
+  /** The worklet's node: its output sounds (it is connected to the context's destination); a source connected to its
+   *  input is what an effect plays. */
   node: AudioWorkletNode;
+  /** What the first plugin takes: notes (clap.note-ports), and channels of sound (clap.audio-ports; 0: none). */
+  takes: { notes: boolean; sound: number };
   /** The first plugin, then the instruments in the order it names them. */
   plugins: HostedPlugin[];
   /** Events for the next block, for one of the plugins (the first, when none is given). */
@@ -60,8 +64,9 @@ export interface BrowserHost {
   /** A phrase played by the first plugin: every control from where it stands at first, the phrase's over that; the
    *  transport at the phrase's tempo times `rate`; each note sent as its beat comes (the worklet plays an event on its
    *  next block). Round and round while `loop()` says so (asked at each end) — else once, then `ended`. A tempo
-   *  changed while it plays: `transport(true, bpm)`. */
-  play(phrase: Phrase, o?: { rate?: number; loop?: () => boolean; ended?: () => void }): void;
+   *  changed while it plays: `transport(true, bpm)`. `voice`: the notes go to it instead of the plugin — what sounds them
+   *  for an effect, into the node's input. */
+  play(phrase: Phrase, o?: { rate?: number; loop?: () => boolean; ended?: () => void; voice?: (note: { on: boolean; key: number; velocity: number }) => void }): void;
   /** What plays stops: the notes sounding ended, the transport standing. */
   stop(): void;
   /** The notes of the MIDI inputs (a keyboard, pads) played by the first plugin, as they come — the browser asks the
@@ -162,12 +167,15 @@ export async function openHost(o: {
   const stop = (): void => {
     clearInterval(timer);
     clearTimeout(ending);
-    if (sounding.size) send({ type: 'events', events: [...sounding].map((key) => ({ time: 0, type: 'off', key })), key: plugins[0].key });
+    for (const key of sounding) note(false, key, 0);
     sounding = new Set();
     if (clock) transport(false, clock.bpm);
   };
-  const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended } = {}) => {
+  let voiced: ((note: { on: boolean; key: number; velocity: number }) => void) | undefined;
+  const note = (on: boolean, key: number, velocity: number): void => (voiced ? voiced({ on, key, velocity }) : send({ type: 'events', events: [{ time: 0, type: on ? 'on' : 'off', key, velocity }], key: plugins[0].key }));
+  const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended, voice } = {}) => {
     stop();
+    voiced = voice;
     set(phrase.values ?? {}, { fromStart: true });
     // every note's on and off by beat, an off before an on at one beat (a note again: off, then on)
     const events = (phrase.notes ?? [])
@@ -185,7 +193,7 @@ export async function openHost(o: {
         if (e.on ? !late : sounding.has(e.key)) {
           if (e.on) sounding.add(e.key);
           else sounding.delete(e.key);
-          send({ type: 'events', events: [{ time: 0, type: e.on ? 'on' : 'off', key: e.key, velocity: e.velocity }], key: plugins[0].key });
+          note(e.on, e.key, e.velocity);
         }
         if (++next === events.length) {
           next = 0;
@@ -217,6 +225,7 @@ export async function openHost(o: {
   };
   return {
     node,
+    takes: { notes: loaded.notes, sound: loaded.audioIn },
     plugins,
     beat,
     events: (events, plugin = plugins[0]) => send({ type: 'events', events, key: plugin.key }),
