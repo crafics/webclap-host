@@ -173,7 +173,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
         return this.tell({ type: 'refused', to: 'events', error: messageOf(err) });
       }
       if (m.at !== undefined && !Number.isFinite(m.at)) return this.tell({ type: 'refused', to: 'events', error: 'a time to sound at is a number of seconds' });
-      if (m.at !== undefined && m.at >= currentTime + BLOCK / sampleRate) this.later.push({ at: m.at, key: m.key, events });
+      // (with a time: placed by the block it falls in — the next one too, on its frame; a time past: its first)
+      if (m.at !== undefined) this.later.push({ at: m.at, key: m.key, events });
       else this.events[at].push(...events);
     } else if (m.type === 'transport') {
       // (a tempo CLAP's transport can carry: events.h, its beats in fixed point — fixedpoint.h)
@@ -269,6 +270,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     this.keys = [];
     this.feeds = [];
     this.events = [];
+    // (what was to sound later was the chain's that is gone: not the next one's)
+    this.later = [];
   }
 
   /** A plugin failed in its own code: the chain goes with it — said, with the one that failed. */

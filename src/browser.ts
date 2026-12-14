@@ -44,6 +44,20 @@ export interface Phrase {
   values?: Record<string, number>;
 }
 
+/** A phrase's notes as what is sent, by beat: each note's on and its off — the off after its on however short the note
+ *  (and before the phrase's end: a note again in the next round is off first), at one beat an off before an on. A note
+ *  that begins outside the phrase is none of it. Throws for a phrase that is no beats long: it would never end. */
+export function phraseEvents(phrase: Phrase): { t: number; on: boolean; key: number; velocity: number }[] {
+  if (!Number.isFinite(phrase.beats) || phrase.beats <= 0) throw new Error(`a phrase is some beats long — not ${String(phrase.beats)}`);
+  return (phrase.notes ?? [])
+    .filter(([at]) => at >= 0 && at < phrase.beats)
+    .flatMap(([at, key, beats, velocity = 0.8]) => [
+      { t: at, on: true, key, velocity },
+      { t: Math.max(at + 1e-6, Math.min(at + beats, phrase.beats) - 0.01), on: false, key, velocity },
+    ])
+    .sort((a, b) => a.t - b.t || Number(a.on) - Number(b.on));
+}
+
 export interface BrowserHost {
   /** The worklet's node: its output sounds (it is connected to the context's destination); a source connected to its
    *  input is what an effect plays. */
@@ -131,6 +145,8 @@ export async function openHost(o: {
   /** A page shown: its plugin, and its frame fitted into its room again (by the plugin's key). */
   const shown = new Map<number, { plugin: HostedPlugin; fit: () => void }>();
   let hears: ((bytes: ArrayBuffer, key: number) => void) | null = null;
+  /** The plugins loaded (none before they are). */
+  let known: HostedPlugin[] = [];
   const loaded = await new Promise<WorkletLoaded>((resolve, reject) => {
     node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
       const d = e.data;
@@ -139,15 +155,20 @@ export async function openHost(o: {
       // what a plugin sends its page: to its frame, on this origin only (none shown: nobody to tell)
       else if (d.type === 'toPage') {
         hears?.(d.bytes, d.key);
-        frames.get(d.key)?.contentWindow?.postMessage(d.bytes, location.origin, [d.bytes]);
+        // (copied to the frame, not handed over: who hears it keeps it)
+        frames.get(d.key)?.contentWindow?.postMessage(d.bytes, location.origin);
       }
       // a page asks for its size once drawn (gui.h request_resize): its frame takes it, fitted into its room again
       else if (d.type === 'resize') {
-        const s = shown.get(d.key);
-        if (s?.plugin.page) {
-          Object.assign(s.plugin.page, { width: d.width, height: d.height });
-          s.fit();
-          o.resized?.(s.plugin);
+        const plugin = known.find((p) => p.key === d.key);
+        if (plugin?.page) {
+          Object.assign(plugin.page, { width: d.width, height: d.height });
+          // (shown: fitted again and said; not yet: the size it is shown in)
+          const s = shown.get(d.key);
+          if (s) {
+            s.fit();
+            o.resized?.(plugin);
+          }
         }
       }
       else if (d.type === 'stopped') o.stopped?.(d.name, d.error);
@@ -166,6 +187,7 @@ export async function openHost(o: {
       return hosted(n + 1, it.key, it.name, it.page);
     }),
   ];
+  known = plugins;
   // a page's messages (bytes, from a frame shown here alone) to its plugin
   addEventListener('message', (e) => {
     if (e.origin !== location.origin || !(e.data instanceof ArrayBuffer)) return;
@@ -175,6 +197,8 @@ export async function openHost(o: {
   let clock: { at: number; beat: number; bpm: number } | null = null;
   const beat = (): number | null => (clock ? clock.beat + ((ctx.currentTime - clock.at) * clock.bpm) / 60 : null);
   const transport = (playing: boolean, bpm: number): void => {
+    // (what the worklet would refuse — said here, before the clock here and the plugin's part ways)
+    if (!Number.isFinite(bpm) || bpm <= 0) throw new Error(`a tempo above 0 bpm — not ${String(bpm)}`);
     send({ type: 'transport', playing, bpm });
     clock = playing ? { at: ctx.currentTime, beat: beat() ?? 0, bpm } : null;
   };
@@ -185,32 +209,46 @@ export async function openHost(o: {
     for (const c of controls) if (c.address in values) to.set(c.id, values[c.address]);
     if (to.size) send({ type: 'events', events: [...to].map(([id, value]) => ({ time: 0, type: 'param', id, value })), key: plugin.key });
   };
-  let timer: ReturnType<typeof setInterval> | undefined, ending: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
   let sounding = new Set<number>();
-  const stop = (): void => {
+  /** The phrase playing ends: no note of it comes, those sounding are let go. */
+  const rest = (): void => {
     clearInterval(timer);
-    clearTimeout(ending);
+    timer = undefined;
     for (const key of sounding) note(false, key, 0);
     sounding = new Set();
+  };
+  const stop = (): void => {
+    rest();
     if (clock) transport(false, clock.bpm);
   };
   let voiced: ((note: { on: boolean; key: number; velocity: number }) => void) | undefined;
   const note = (on: boolean, key: number, velocity: number): void => (voiced ? voiced({ on, key, velocity }) : send({ type: 'events', events: [{ time: 0, type: on ? 'on' : 'off', key, velocity }], key: plugins[0].key }));
   const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended, voice } = {}) => {
+    // (a phrase that cannot play is refused before anything changes)
+    const events = phraseEvents(phrase);
+    if (!Number.isFinite(phrase.bpm * rate) || phrase.bpm * rate <= 0) throw new Error(`a tempo above 0 bpm — not ${String(phrase.bpm)} × ${String(rate)}`);
     stop();
     voiced = voice;
     set(phrase.values ?? {}, { fromStart: true });
-    // every note's on and off by beat, an off before an on at one beat (a note again: off, then on)
-    const events = (phrase.notes ?? [])
-      .flatMap(([at, key, beats, velocity = 0.8]) => [{ t: at, on: true, key, velocity }, { t: Math.min(at + beats, phrase.beats) - 0.01, on: false, key, velocity }])
-      .sort((a, b) => a.t - b.t || Number(a.on) - Number(b.on));
     transport(true, phrase.bpm * rate);
-    if (!events.length) return;
     let next = 0, round = 0;
     timer = setInterval(() => {
       const now = beat()!;
-      while (round * phrase.beats + events[next].t <= now) {
+      for (;;) {
         const e = events[next];
+        if (!e || round * phrase.beats + e.t > now) {
+          if (now < (round + 1) * phrase.beats) break;
+          // the phrase's end — with notes or without (a sequencer's): round again, or once only and it ends
+          for (const key of sounding) note(false, key, 0);
+          sounding = new Set();
+          next = 0;
+          round++;
+          if (loop()) continue;
+          stop();
+          ended?.();
+          break;
+        }
         // (a note long past — the tab was hidden — is skipped; its end still sent)
         const late = now - (round * phrase.beats + e.t) > 0.25;
         if (e.on ? !late : sounding.has(e.key)) {
@@ -218,16 +256,7 @@ export async function openHost(o: {
           else sounding.delete(e.key);
           note(e.on, e.key, e.velocity);
         }
-        if (++next === events.length) {
-          next = 0;
-          round++;
-          // (once only: it ends with the phrase — what rings, rings out)
-          if (!loop()) {
-            clearInterval(timer);
-            ending = setTimeout(() => { stop(); ended?.(); }, Math.max(0, ((round * phrase.beats - now) * 60) / clock!.bpm) * 1000);
-            break;
-          }
-        }
+        next++;
       }
     }, 10);
   };
@@ -253,7 +282,11 @@ export async function openHost(o: {
     beat,
     events: (events, plugin = plugins[0], at) => send({ type: 'events', events, key: plugin.key, ...(at === undefined ? {} : { at }) }),
     set,
-    transport,
+    // (stood while a phrase plays: the phrase ends with it — its notes let go, none to come)
+    transport: (playing, bpm) => {
+      if (!playing) rest();
+      transport(playing, bpm);
+    },
     play,
     stop,
     midi,

@@ -122,6 +122,30 @@ describe.skipIf(!existsSync(SYNTH) || !existsSync(GAIN))('the worklet: one plugi
     v.send({ type: 'events', events: [{ time: 0, type: 'on', key: 62, velocity: 0.9 }], at: Number.NaN });
     expect(await v.next('refused')).toMatchObject({ type: 'refused', to: 'events' });
     v.close();
+    // a time in the very next block: on its frame there too, not at the block's start
+    const n = made();
+    n.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await n.next('loaded');
+    g.currentTime = 10;
+    n.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }], at: 10 + 64 / 48000 });
+    await n.settle();
+    const [first] = n.blocks(1);
+    expect(Math.max(...first.slice(0, 64).map(Math.abs))).toBe(0);
+    expect(Math.max(...first.slice(64).map(Math.abs))).toBeGreaterThan(0);
+    n.close();
+    // what was to sound later goes with its chain: a plugin loaded after it hears none of it
+    const d = made();
+    d.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    await d.next('loaded');
+    g.currentTime = 10;
+    d.send({ type: 'events', events: [{ time: 0, type: 'on', key: 60, velocity: 0.9 }], at: 12 });
+    await d.settle();
+    d.send({ type: 'load', module: new Uint8Array(readFileSync(SYNTH)) });
+    for (let i = 0; i < 200 && d.heard.filter((m) => m.type === 'loaded').length < 2; i++) await d.settle();
+    expect(d.heard.filter((m) => m.type === 'loaded').length).toBe(2);
+    g.currentTime = 12;
+    expect(peak(d.blocks(8))).toBe(0);
+    d.close();
   });
 
   it('an effect plays its input through; a mono source feeds every channel it takes', async () => {
