@@ -38,8 +38,10 @@ export type WorkletMessage =
    *  answered `loaded`, or `refused` when that one would hear nothing (it stays). */
   | { type: 'remove'; id: number; key: number }
   /** Events for the next block — each on its first frame (the main thread cannot know where a block begins) — for the
-   *  plugin with `key` (the first, when none is given). */
-  | { type: 'events'; events: ClapEvent[]; key?: number }
+   *  plugin with `key` (the first, when none is given).
+   *  `at`: when they sound, in seconds on the AudioContext's clock (its currentTime) — kept until the block that time
+   *  falls in, each on that block's frame of it; a time already past: the next block, as without. */
+  | { type: 'events'; events: ClapEvent[]; key?: number; at?: number }
   /** The transport from the next block on: playing (a play begins at beat 0) or standing, at `bpm` (above 0) — every
    *  plugin's (process.h: each process call's). */
   | { type: 'transport'; playing: boolean; bpm: number }

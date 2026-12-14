@@ -179,6 +179,26 @@ npm run build     # → dist/
 npm test
 ```
 
+## A host page in the browser
+
+`openHost` is what every host page does the same, around the worklet: a plugin unpacked at a URL (its `module.wasm`, its
+`plugin.json`, its page — as `faustwave build host` puts it beside a host's page) loaded into the audio thread, its page
+shown in a frame and scaled into its room, its controls set by their addresses, the transport given and followed.
+
+```js
+import { openHost } from '@faustwave/webclap-host';
+const host = await openHost({ context, worklet: workletUrl, plugin: './plugin/', instruments: './instruments/' });
+host.show(frame, room);                          // the plugin's page; host.plugins[1…]: its instruments'
+host.set({ '/Name/group/control': 0.5 }, { fromStart: true });
+host.transport(true, 120);                       // host.beat(): where it is
+host.events([{ time: 0, type: 'on', key: 60 }]);
+host.play(phrase, { rate: 0.75, loop: () => true });   // a demo of the plugin's page.json: its notes by beat; host.stop()
+const end = await host.midi((names) => {});      // a MIDI keyboard's notes to the plugin; end() stops listening
+```
+
+`instruments`: a note effect of parts (a sequencer's lanes) names the instrument of each note output port
+(`plugin.json`: `instruments`); each is loaded from a folder of its slug and fed that port's notes alone.
+
 ## Licence
 
 MIT.

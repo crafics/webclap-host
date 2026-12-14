@@ -21,6 +21,8 @@ import { NOTE_DIALECT, dialectOf, inDialect, onPort } from './notes.js';
 import type { ChainPlugin, WorkletMessage, WorkletPage, WorkletReply } from './workletMessages.js';
 
 declare const sampleRate: number;
+/** (the AudioContext's clock at the block being processed) */
+declare const currentTime: number;
 declare class AudioWorkletProcessor {
   readonly port: MessagePort;
 }
@@ -54,6 +56,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
   private feeds: (Feed | null)[] = [];
   /** The events for the next block, each plugin's. */
   private events: ClapEvent[][] = [];
+  /** Events with a time to sound at (`at`), until the block it falls in — for the plugin with `key`. */
+  private later: { at: number; key: number | undefined; events: ClapEvent[] }[] = [];
   private playing = false;
   private bpm = 120;
   /** Where the song is, in quarter notes — moved on by each block played. */
@@ -168,7 +172,10 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
       } catch (err) {
         return this.tell({ type: 'refused', to: 'events', error: messageOf(err) });
       }
-      this.events[at].push(...events);
+      if (m.at !== undefined && !Number.isFinite(m.at)) return this.tell({ type: 'refused', to: 'events', error: 'a time to sound at is a number of seconds' });
+      // (with a time: placed by the block it falls in — the next one too, on its frame; a time past: its first)
+      if (m.at !== undefined) this.later.push({ at: m.at, key: m.key, events });
+      else this.events[at].push(...events);
     } else if (m.type === 'transport') {
       // (a tempo CLAP's transport can carry: events.h, its beats in fixed point — fixedpoint.h)
       if (typeof m.playing !== 'boolean' || !Number.isFinite(m.bpm) || m.bpm <= 0)
@@ -263,6 +270,8 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     this.keys = [];
     this.feeds = [];
     this.events = [];
+    // (what was to sound later was the chain's that is gone: not the next one's)
+    this.later = [];
   }
 
   /** A plugin failed in its own code: the chain goes with it — said, with the one that failed. */
@@ -290,6 +299,18 @@ class WebClapHostProcessor extends AudioWorkletProcessor {
     const given = inputs[0] ?? [];
     const events = this.events;
     this.events = chain.map(() => []);
+    // the timed events this block holds: each on its frame (a plugin gone meanwhile: dropped with it)
+    if (this.later.length) {
+      const end = currentTime + BLOCK / sampleRate;
+      this.later = this.later.filter((l) => {
+        if (l.at >= end) return true;
+        const at = this.placeOf(l.key);
+        const time = Math.min(BLOCK - 1, Math.max(0, Math.round((l.at - currentTime) * sampleRate)));
+        if (at >= 0) events[at].push(...l.events.map((e) => ({ ...e, time })));
+        return false;
+      });
+      for (const list of events) list.sort((a, b) => a.time - b.time);
+    }
     // (the plugin playing: the one that failed, when one does)
     let i = 0;
     try {
