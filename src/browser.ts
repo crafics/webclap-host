@@ -109,6 +109,8 @@ export async function openHost(o: {
   plugin: string | URL;
   instruments?: string | URL;
   stopped?: (name: string, error: string) => void;
+  /** A plugin's page has asked for another size (its `page` says it now) and its frame has taken it. */
+  resized?: (plugin: HostedPlugin) => void;
 }): Promise<BrowserHost> {
   const ctx = o.context;
   const folder = (u: string | URL): URL => new URL(String(u).replace(/\/?$/, '/'), location.href);
@@ -126,6 +128,8 @@ export async function openHost(o: {
 
   /** The frame each plugin's page is shown in, by the plugin's key. */
   const frames = new Map<number, HTMLIFrameElement>();
+  /** A page shown: its plugin, and its frame fitted into its room again (by the plugin's key). */
+  const shown = new Map<number, { plugin: HostedPlugin; fit: () => void }>();
   let hears: ((bytes: ArrayBuffer, key: number) => void) | null = null;
   const loaded = await new Promise<WorkletLoaded>((resolve, reject) => {
     node.port.onmessage = (e: MessageEvent<WorkletReply>) => {
@@ -136,6 +140,15 @@ export async function openHost(o: {
       else if (d.type === 'toPage') {
         hears?.(d.bytes, d.key);
         frames.get(d.key)?.contentWindow?.postMessage(d.bytes, location.origin, [d.bytes]);
+      }
+      // a page asks for its size once drawn (gui.h request_resize): its frame takes it, fitted into its room again
+      else if (d.type === 'resize') {
+        const s = shown.get(d.key);
+        if (s?.plugin.page) {
+          Object.assign(s.plugin.page, { width: d.width, height: d.height });
+          s.fit();
+          o.resized?.(s.plugin);
+        }
       }
       else if (d.type === 'stopped') o.stopped?.(d.name, d.error);
     };
@@ -256,10 +269,11 @@ export async function openHost(o: {
     },
     show(frame, room, plugin = plugins[0]) {
       if (!plugin.page) throw new Error(`${plugin.name} has no page`);
-      const { path, width, height } = plugin.page;
-      frame.style.width = `${width}px`;
-      frame.style.height = `${height}px`;
+      const page = plugin.page, { path } = page;
       const fit = (): void => {
+        const { width, height } = page;
+        frame.style.width = `${width}px`;
+        frame.style.height = `${height}px`;
         const r = room.getBoundingClientRect();
         // (a room not shown has no size: left as it is until it has one)
         if (r.width && r.height) frame.style.transform = `scale(${Math.min(r.width / width, r.height / height)}) translate(-50%, -50%)`;
@@ -267,6 +281,7 @@ export async function openHost(o: {
       new ResizeObserver(fit).observe(room);
       fit();
       frames.set(plugin.key, frame);
+      shown.set(plugin.key, { plugin, fit });
       frame.src = new URL(path, plugin.base).href;
     },
   };
