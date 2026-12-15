@@ -80,8 +80,9 @@ export interface BrowserHost {
    *  transport at the phrase's tempo times `rate`; each note sent as its beat comes (the worklet plays an event on its
    *  next block). Round and round while `loop()` says so (asked at each end) — else once, then `ended`. A tempo
    *  changed while it plays: `transport(true, bpm)`. `voice`: the notes go to it instead of the plugin — what sounds them
-   *  for an effect, into the node's input. */
-  play(phrase: Phrase, o?: { rate?: number; loop?: () => boolean; ended?: () => void; voice?: (note: { on: boolean; key: number; velocity: number }) => void }): void;
+   *  for an effect, into the node's input. `keep`: the controls stay as they stand (the player's own layout and sound),
+   *  only the phrase's own are set — a pattern played on the instrument as it is, where a demo brings its own. */
+  play(phrase: Phrase, o?: { rate?: number; loop?: () => boolean; ended?: () => void; keep?: boolean; voice?: (note: { on: boolean; key: number; velocity: number }) => void }): void;
   /** What plays stops: the notes sounding ended, the transport standing. */
   stop(): void;
   /** The notes of the MIDI inputs (a keyboard, pads) played by the first plugin, as they come — the browser asks the
@@ -224,13 +225,13 @@ export async function openHost(o: {
   };
   let voiced: ((note: { on: boolean; key: number; velocity: number }) => void) | undefined;
   const note = (on: boolean, key: number, velocity: number): void => (voiced ? voiced({ on, key, velocity }) : send({ type: 'events', events: [{ time: 0, type: on ? 'on' : 'off', key, velocity }], key: plugins[0].key }));
-  const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended, voice } = {}) => {
+  const play: BrowserHost['play'] = (phrase, { rate = 1, loop = () => true, ended, keep = false, voice } = {}) => {
     // (a phrase that cannot play is refused before anything changes)
     const events = phraseEvents(phrase);
     if (!Number.isFinite(phrase.bpm * rate) || phrase.bpm * rate <= 0) throw new Error(`a tempo above 0 bpm — not ${String(phrase.bpm)} × ${String(rate)}`);
     stop();
     voiced = voice;
-    set(phrase.values ?? {}, { fromStart: true });
+    set(phrase.values ?? {}, { fromStart: !keep });
     transport(true, phrase.bpm * rate);
     let next = 0, round = 0;
     timer = setInterval(() => {
